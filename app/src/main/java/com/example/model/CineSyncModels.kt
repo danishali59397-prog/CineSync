@@ -1,0 +1,193 @@
+package com.example.model
+
+import androidx.compose.runtime.Immutable
+
+enum class WatchMode(val label: String) {
+  LOCAL("Local Movie"),
+  YOUTUBE("YouTube"),
+  DIRECT_URL("Direct Link"),
+}
+
+enum class TransportMode(val label: String) {
+  CLOUD_WSS("Cloud E2E Sync"),
+  LAN_DIRECT("Same-Wi-Fi LAN"),
+}
+
+enum class ControlPolicy(val label: String) {
+  EVERYONE("Everyone Controls"),
+  HOST_ONLY("Host Only"),
+}
+
+enum class ConnectionState(val label: String) {
+  DISCONNECTED("Offline"),
+  CONNECTING("Connecting…"),
+  CONNECTED("Encrypted Live"),
+  RECONNECTING("Reconnecting…"),
+  SOLO("Solo Mode"),
+}
+
+enum class VideoResizeOption(val label: String) {
+  FIT("Fit"),
+  ZOOM("Zoom"),
+  STRETCH("Stretch"),
+}
+
+enum class SyncEventType {
+  JOIN,
+  LEAVE,
+  PING,
+  PONG,
+  MEDIA_META,
+  READY,
+  COUNTDOWN,
+  PLAY,
+  PAUSE,
+  SEEK,
+  BUFFERING,
+  AUDIO_FOCUS_LOST,
+  POLICY,
+  CHAT,
+  REACTION,
+  HEARTBEAT,
+}
+
+@Immutable
+data class SyncEvent(
+  val type: SyncEventType,
+  val senderId: String,
+  val senderName: String,
+  val isHost: Boolean = false,
+  val sentAtMs: Long = 0L,
+  val positionMs: Long = 0L,
+  val durationMs: Long = 0L,
+  val isPlaying: Boolean = false,
+  val ready: Boolean = false,
+  val controlPolicy: ControlPolicy = ControlPolicy.EVERYONE,
+  val watchMode: WatchMode = WatchMode.LOCAL,
+  val mediaRef: String = "",
+  val mediaTitle: String = "",
+  val text: String = "",
+  val messageId: String = "",
+  val pingSeq: Long = 0L,
+  val pingOrigMs: Long = 0L,
+  val countdownStartAtMs: Long = 0L,
+  val note: String = "",
+)
+
+@Immutable
+data class ChatMessage(
+  val id: String,
+  val senderId: String,
+  val senderName: String,
+  val text: String,
+  val timestampMs: Long,
+  val isMine: Boolean,
+  val isSystem: Boolean = false,
+)
+
+@Immutable
+data class ReactionParticle(
+  val id: Long = 0L,
+  val emoji: String = "",
+  val laneFraction: Float = 0.5f,
+  val spawnedAtMs: Long = 0L,
+  val active: Boolean = false,
+)
+
+@Immutable
+data class RecentRoom(
+  val roomCode: String,
+  val roomPin: String,
+  val title: String,
+  val watchMode: WatchMode,
+  val isHost: Boolean,
+  val transportMode: TransportMode = TransportMode.CLOUD_WSS,
+  val lanHostIp: String = "",
+  val lastUsedMs: Long = 0L,
+)
+
+@Immutable
+data class RoomSession(
+  val roomCode: String = "",
+  val roomPin: String = "",
+  val isHost: Boolean = false,
+  val isSolo: Boolean = false,
+  val transportMode: TransportMode = TransportMode.CLOUD_WSS,
+  val lanHostIp: String = "",
+  val lanPort: Int = DEFAULT_LAN_PORT,
+  val watchMode: WatchMode = WatchMode.LOCAL,
+  val mediaRef: String = "",
+  val mediaTitle: String = "",
+  val controlPolicy: ControlPolicy = ControlPolicy.EVERYONE,
+) {
+  companion object {
+    const val DEFAULT_LAN_PORT = 45454
+  }
+}
+
+@Immutable
+data class TrackItem(
+  val id: String,
+  val groupIndex: Int,
+  val trackIndex: Int,
+  val label: String,
+  val language: String,
+  val isSelected: Boolean,
+)
+
+@Immutable
+data class SubtitleConfig(
+  val enabled: Boolean = true,
+  val sizeSp: Float = 18f,
+  val delayMs: Long = 0L,
+  val externalUri: String = "",
+  val externalName: String = "",
+)
+
+@Immutable
+data class UpdateManifest(
+  val versionCode: Int,
+  val versionName: String,
+  val apkUrl: String,
+  val sha256: String,
+  val notes: String = "",
+)
+
+@Immutable
+data class SyncMetrics(
+  val rttMs: Long = 0L,
+  val clockOffsetMs: Long = 0L,
+  val lastDriftMs: Long = 0L,
+  val appliedSpeed: Float = 1.0f,
+  val calibrationSamples: Int = 0,
+  val localDurationMs: Long = 0L,
+  val partnerDurationMs: Long = 0L,
+  val userSceneOffsetMs: Long = 0L,
+  val activeBroker: String = "",
+)
+
+@Immutable
+data class ActiveDialogState(
+  val showCreateRoom: Boolean = false,
+  val showJoinRoom: Boolean = false,
+  val showSoloSetup: Boolean = false,
+  val showSettings: Boolean = false,
+  val showUpdater: Boolean = false,
+  val showOffsetSheet: Boolean = false,
+  val showAudioSheet: Boolean = false,
+  val showSubtitleSheet: Boolean = false,
+  val showLeaveConfirm: Boolean = false,
+  val showChatDrawer: Boolean = false,
+) {
+  val hasBlockingOverlay: Boolean
+    get() = showCreateRoom ||
+      showJoinRoom ||
+      showSoloSetup ||
+      showSettings ||
+      showUpdater ||
+      showOffsetSheet ||
+      showAudioSheet ||
+      showSubtitleSheet ||
+      showLeaveConfirm ||
+      showChatDrawer
+}

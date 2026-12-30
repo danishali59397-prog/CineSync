@@ -1,0 +1,6 @@
+{
+  "name": "CineSync",
+  "description": "End-to-end encrypted Watch Together cinema player for local movies, YouTube, and direct video links with millisecond sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

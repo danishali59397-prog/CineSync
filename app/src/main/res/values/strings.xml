@@ -1,0 +1,63 @@
+<resources>
+    <string name="app_name">CineSync</string>
+    <string name="tagline">Watch any movie together, exact frame &amp; zero lag.</string>
+    <string name="crash_screen_title">CineSync Crash Report</string>
+    <string name="crash_screen_subtitle">Something unexpected interrupted playback. You can copy the diagnostic report below or restart CineSync.</string>
+    <string name="action_copy_error">Copy Error</string>
+    <string name="action_restart_app">Restart</string>
+    <string name="error_copied">Error details copied to clipboard</string>
+
+    <string name="home_create_room">Create Movie Room</string>
+    <string name="home_create_room_desc">Host a private E2E encrypted room with a 6-char code &amp; PIN.</string>
+    <string name="home_join_room">Join Room</string>
+    <string name="home_join_room_desc">Enter your partner’s room code &amp; PIN to sync live.</string>
+    <string name="home_solo_watch">Solo Cinema Watch</string>
+    <string name="home_solo_watch_desc">Play local movies, YouTube, or HLS links offline.</string>
+    <string name="home_recent_rooms">Recent Rooms</string>
+    <string name="home_no_recent_rooms">No watch rooms yet. Create one or join a friend to start syncing.</string>
+    <string name="press_back_again_exit">Press back again to exit CineSync</string>
+
+    <string name="settings_title">Settings &amp; Updates</string>
+    <string name="settings_broker_label">Custom MQTT WSS Broker (Optional)</string>
+    <string name="settings_broker_hint">wss://broker.emqx.io:8084/mqtt</string>
+    <string name="settings_check_updates">Check for Updates</string>
+    <string name="settings_display_name">Your Name in Rooms</string>
+
+    <string name="notification_channel_playback">CineSync Watch Room</string>
+    <string name="notification_playback_title">CineSync Watch Session Active</string>
+    <string name="notification_playback_text">Keeping your encrypted watch-together sync alive</string>
+    <string name="notification_action_stop">Leave Room</string>
+
+    <string name="leave_room_title">Leave watch room?</string>
+    <string name="leave_room_message">Your partner will be notified that you disconnected from the synced session.</string>
+    <string name="action_leave">Leave</string>
+    <string name="action_stay">Stay</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_ready">I’m Ready</string>
+    <string name="action_unready">Cancel Ready</string>
+
+    <string name="mode_local">Local Movie</string>
+    <string name="mode_youtube">YouTube Link</string>
+    <string name="mode_direct">Direct Link</string>
+    <string name="cd_settings">Open settings and updater</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_share_invite">Share room invite</string>
+    <string name="cd_copy_invite">Copy room invite</string>
+    <string name="cd_play_pause">Play or pause</string>
+    <string name="cd_rewind_10">Rewind 10 seconds</string>
+    <string name="cd_forward_10">Forward 10 seconds</string>
+    <string name="cd_chat">Toggle live chat</string>
+    <string name="cd_focus_mode">Toggle cinema focus mode</string>
+    <string name="cd_lock_screen">Toggle screen lock</string>
+    <string name="cd_audio_tracks">Select audio track</string>
+    <string name="cd_subtitles">Select subtitles</string>
+    <string name="cd_resize_mode">Change aspect ratio</string>
+    <string name="cd_sync_offset">Open scene offset calibration</string>
+    <string name="cd_fullscreen">Toggle landscape fullscreen</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_pick_movie">Pick local movie file</string>
+    <string name="cd_pick_subtitle">Pick external subtitle file</string>
+    <string name="cd_hero_art">Atmospheric dual-projector cinema background</string>
+</resources>
