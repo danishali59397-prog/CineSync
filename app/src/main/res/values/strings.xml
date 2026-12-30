@@ -60,4 +60,27 @@
     <string name="cd_pick_movie">Pick local movie file</string>
     <string name="cd_pick_subtitle">Pick external subtitle file</string>
     <string name="cd_hero_art">Atmospheric dual-projector cinema background</string>
+    <string name="cd_hold_to_talk">Hold to record encrypted voice note</string>
+    <string name="cd_mute_voice_notes">Toggle mute incoming voice notes</string>
+    <string name="cd_bookmark_scene">Bookmark current scene</string>
+    <string name="cd_audio_enhancer">Open audio enhancer and eye-care</string>
+    <string name="cd_series_queue">Open episode queue</string>
+    <string name="cd_sync_radar">Open live sync health radar</string>
+    <string name="cd_skip_intro">Skip intro together</string>
+    <string name="home_resume_together">Resume Together</string>
+    <string name="home_scrapbook_title">Our Scrapbook</string>
+    <string name="cd_pointer_mode">Toggle live laser pointer mode</string>
+    <string name="cd_intermission">Open intermission break timer</string>
+    <string name="cd_nudge_partner">Send polite nudge to partner</string>
+    <string name="cd_rate_memory">Rate movie and save memory card</string>
+    <string name="cd_invite_qr">Show room QR code invite</string>
+    <string name="cd_create_poll">Create quick live poll</string>
+    <string name="cd_scrapbook">Open movie nights scrapbook</string>
+    <string name="cd_pick_dual_sub">Load secondary subtitle file</string>
+    <string name="cd_split_theater">Toggle Portrait Theater Chat mode</string>
+    <string name="cd_clarity_rewind">Rewind 8 seconds with Dialogue Clarity boost</string>
+    <string name="cd_sleep_timer">Open cinema sleep timer</string>
+    <string name="cd_spoiler_toggle">Toggle spoiler blur for next message</string>
+    <string name="cd_dictate_message">Dictate chat message by voice</string>
+    <string name="cd_clean_cache">Clean temporary CineSync cache</string>
 </resources>

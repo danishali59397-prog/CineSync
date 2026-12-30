@@ -107,6 +107,17 @@ object RoomCrypto {
     }
   }
 
+  fun buildJoinDeepLink(roomCode: String, pin: String, lanHostIp: String = ""): String = buildString {
+    append("cinesync://join?code=").append(normalizeRoomCode(roomCode))
+    append("&pin=").append(normalizePin(pin))
+    val cleanIp = lanHostIp.trim()
+    if (cleanIp.isNotEmpty() && IPV4_REGEX.matches(cleanIp)) {
+      append("&ip=").append(cleanIp)
+    }
+  }
+
+  private val IPV4_REGEX = Regex("""^(?:\d{1,3}\.){3}\d{1,3}$""")
+
   fun formatInviteMessage(
     roomCode: String,
     pin: String,
@@ -121,19 +132,46 @@ object RoomCrypto {
     if (lanHostIp.isNotBlank()) {
       append("\nLAN Host IP: $lanHostIp")
     }
+    append("\nTap to Join: ").append(buildJoinDeepLink(roomCode, pin, lanHostIp))
     append("\nEnd-to-End Encrypted • Zero Lag")
   }
 
+  /**
+   * Parses a cinesync://join?code=XXXXXX&pin=YYYY[&ip=1.2.3.4] URI strictly.
+   * Returns Triple(normalizedCode, normalizedPin, optionalLanIp) or null if invalid.
+   */
+  fun parseDeepLink(rawUri: String): Triple<String, String, String>? {
+    val trimmed = rawUri.trim()
+    if (!trimmed.startsWith("cinesync://join", ignoreCase = true)) return null
+    val query = trimmed.substringAfter('?', "")
+    if (query.isEmpty()) return null
+    val params = query.split('&').mapNotNull { pair ->
+      val idx = pair.indexOf('=')
+      if (idx <= 0) return@mapNotNull null
+      pair.substring(0, idx).lowercase() to pair.substring(idx + 1)
+    }.toMap()
+    val code = normalizeRoomCode(params["code"].orEmpty())
+    val pin = normalizePin(params["pin"].orEmpty())
+    val ip = params["ip"].orEmpty().trim().takeIf { IPV4_REGEX.matches(it) }.orEmpty()
+    if (code.length != ROOM_CODE_LENGTH || pin.length != PIN_LENGTH) return null
+    return Triple(code, pin, ip)
+  }
+
   fun parseInvite(text: String): Triple<String, String, String>? {
+    parseDeepLink(text)?.let { return it }
+    val embeddedLink = Regex("""cinesync://join\?[^\s]+""", RegexOption.IGNORE_CASE).find(text)
+    if (embeddedLink != null) {
+      parseDeepLink(embeddedLink.value)?.let { return it }
+    }
     val codeMatch = Regex("""(?:Code[:\s]+)([A-Z0-9]{6})""", RegexOption.IGNORE_CASE).find(text)
     val pinMatch = Regex("""(?:PIN[:\s]+)([0-9]{4})""", RegexOption.IGNORE_CASE).find(text)
     val ipMatch = Regex("""(?:IP[:\s]+)([0-9]{1,3}(?:\.[0-9]{1,3}){3})""", RegexOption.IGNORE_CASE).find(text)
     if (codeMatch != null && pinMatch != null) {
-      return Triple(
-        normalizeRoomCode(codeMatch.groupValues[1]),
-        normalizePin(pinMatch.groupValues[1]),
-        ipMatch?.groupValues?.get(1).orEmpty(),
-      )
+      val code = normalizeRoomCode(codeMatch.groupValues[1])
+      val pin = normalizePin(pinMatch.groupValues[1])
+      if (code.length == ROOM_CODE_LENGTH && pin.length == PIN_LENGTH) {
+        return Triple(code, pin, ipMatch?.groupValues?.get(1).orEmpty())
+      }
     }
     return null
   }

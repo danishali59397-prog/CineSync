@@ -60,6 +60,8 @@ fun RoomSetupDialog(
   initialPin: String = "",
   initialLanIp: String = "",
   onPickLocalMovie: () -> Unit,
+  onPickMultipleEpisodes: () -> Unit = {},
+  onPickSeasonFolder: () -> Unit = {},
   onConfirm: (
     roomCode: String,
     roomPin: String,
@@ -171,6 +173,30 @@ fun RoomSetupDialog(
               text = if (pickedMovieTitle.isNotBlank()) pickedMovieTitle else "Choose Movie (.mp4, .mkv, .webm)",
               maxLines = 1,
             )
+          }
+          Spacer(Modifier.height(8.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = onPickMultipleEpisodes,
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("pick_multi_episodes_button"),
+            ) {
+              Text("Multi Episodes", maxLines = 1)
+            }
+            OutlinedButton(
+              onClick = onPickSeasonFolder,
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("pick_season_folder_button"),
+            ) {
+              Text("Season Folder", maxLines = 1)
+            }
           }
           Spacer(Modifier.height(4.dp))
           Text(

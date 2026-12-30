@@ -34,9 +34,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.HorizontalDivider
 import com.example.BuildConfig
 import com.example.R
+import com.example.cinema.QuickRepliesCodec
 import com.example.model.UpdateManifest
+import com.example.perf.TurboLiteMode
+import com.example.ui.theme.CinemaMoodTheme
 import com.example.ui.theme.LockGreen
 
 sealed class UpdaterUiState {
@@ -55,13 +68,30 @@ fun SettingsDialog(
   currentName: String,
   currentBroker: String,
   currentRepo: String,
-  onSave: (name: String, broker: String, repo: String) -> Unit,
+  currentAutoPip: Boolean,
+  currentMoodTheme: CinemaMoodTheme = CinemaMoodTheme.OBSIDIAN_GOLD,
+  currentHapticsEnabled: Boolean = true,
+  currentTurboLiteMode: TurboLiteMode = TurboLiteMode.AUTO,
+  turboLiteActive: Boolean = false,
+  deviceRamLabel: String = "",
+  cacheSizeLabel: String = "0.0 MB",
+  customQuickReplies: List<String> = QuickRepliesCodec.DEFAULTS,
+  onSave: (name: String, broker: String, repo: String, autoPip: Boolean) -> Unit,
+  onSelectMoodTheme: (CinemaMoodTheme) -> Unit = {},
+  onToggleHaptics: (Boolean) -> Unit = {},
+  onSelectTurboLiteMode: (TurboLiteMode) -> Unit = {},
+  onCleanCache: () -> Unit = {},
+  onAddQuickReply: (String) -> Unit = {},
+  onUpdateQuickReply: (Int, String) -> Unit = { _, _ -> },
+  onRemoveQuickReply: (Int) -> Unit = {},
+  onResetQuickReplies: () -> Unit = {},
   onOpenUpdater: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   var name by remember(currentName) { mutableStateOf(currentName) }
   var broker by remember(currentBroker) { mutableStateOf(currentBroker) }
   var repo by remember(currentRepo) { mutableStateOf(currentRepo.ifBlank { BuildConfig.GITHUB_REPO }) }
+  var autoPip by remember(currentAutoPip) { mutableStateOf(currentAutoPip) }
 
   Surface(
     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -131,6 +161,146 @@ fun SettingsDialog(
           .testTag("settings_repo_input"),
       )
 
+      Spacer(Modifier.height(12.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Auto-PiP on Home Press", style = MaterialTheme.typography.titleSmall)
+          Text(
+            "Reply to texts in floating mini-player without breaking sync.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = autoPip,
+          onCheckedChange = { autoPip = it },
+          modifier = Modifier.testTag("settings_auto_pip_switch"),
+        )
+      }
+
+      Spacer(Modifier.height(10.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Tactile Reaction Haptics", style = MaterialTheme.typography.titleSmall)
+          Text(
+            "Gentle vibration pulse for reactions, nudges & 3-2-1 countdown.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = currentHapticsEnabled,
+          onCheckedChange = onToggleHaptics,
+          modifier = Modifier.testTag("settings_haptics_switch"),
+        )
+      }
+
+      Spacer(Modifier.height(12.dp))
+      Text("Cinema Mood Theme", style = MaterialTheme.typography.titleSmall)
+      Spacer(Modifier.height(6.dp))
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        CinemaMoodTheme.entries.forEach { theme ->
+          FilterChip(
+            selected = currentMoodTheme == theme,
+            onClick = { onSelectMoodTheme(theme) },
+            label = { Text(theme.label) },
+            leadingIcon = {
+              Box(
+                modifier = Modifier
+                  .size(14.dp)
+                  .background(theme.swatchColor, CircleShape),
+              )
+            },
+            modifier = Modifier.testTag("theme_chip_${theme.name.lowercase()}"),
+          )
+        }
+      }
+
+      Spacer(Modifier.height(14.dp))
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      Spacer(Modifier.height(10.dp))
+
+      // Turbo Lite 4GB RAM Guard
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+        Column {
+          Text("Turbo Lite (4GB RAM Smooth)", style = MaterialTheme.typography.titleSmall)
+          Text(
+            text = "${if (turboLiteActive) "Active" else "Standard"}${if (deviceRamLabel.isNotBlank()) " • $deviceRamLabel" else ""}",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (turboLiteActive) LockGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+      Spacer(Modifier.height(6.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TurboLiteMode.entries.forEach { mode ->
+          FilterChip(
+            selected = currentTurboLiteMode == mode,
+            onClick = { onSelectTurboLiteMode(mode) },
+            label = { Text(mode.label) },
+            modifier = Modifier.testTag("turbo_mode_${mode.name.lowercase()}"),
+          )
+        }
+      }
+
+      Spacer(Modifier.height(12.dp))
+      // 64GB Storage & Cache Cleaner
+      Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+          Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Spacer(Modifier.padding(horizontal = 4.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Storage & Cache Cleaner", style = MaterialTheme.typography.titleSmall)
+            Text(
+              text = "Cache used: $cacheSizeLabel",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          OutlinedButton(
+            onClick = onCleanCache,
+            modifier = Modifier.testTag("clean_cache_button"),
+          ) {
+            Text("Clean")
+          }
+        }
+      }
+
+      Spacer(Modifier.height(14.dp))
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      Spacer(Modifier.height(10.dp))
+
+      QuickRepliesSettingsSection(
+        quickReplies = customQuickReplies,
+        onAdd = onAddQuickReply,
+        onUpdate = onUpdateQuickReply,
+        onRemove = onRemoveQuickReply,
+        onResetDefaults = onResetQuickReplies,
+      )
+
       Spacer(Modifier.height(16.dp))
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -138,7 +308,7 @@ fun SettingsDialog(
       ) {
         OutlinedButton(
           onClick = {
-            onSave(name, broker, repo)
+            onSave(name, broker, repo, autoPip)
             onOpenUpdater()
           },
           modifier = Modifier
@@ -152,7 +322,7 @@ fun SettingsDialog(
         }
         Button(
           onClick = {
-            onSave(name, broker, repo)
+            onSave(name, broker, repo, autoPip)
             onDismiss()
           },
           modifier = Modifier

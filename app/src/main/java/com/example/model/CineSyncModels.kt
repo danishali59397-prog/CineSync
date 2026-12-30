@@ -49,6 +49,20 @@ enum class SyncEventType {
   CHAT,
   REACTION,
   HEARTBEAT,
+  VOICE_NOTE,
+  QUEUE_NEXT,
+  QUEUE_CANCEL,
+  SKIP_INTRO,
+  BOOKMARK_ADD,
+  BOOKMARK_REMOVE,
+  POINTER,
+  INTERMISSION_START,
+  INTERMISSION_READY,
+  POLL_CREATE,
+  POLL_VOTE,
+  PRESENCE,
+  NUDGE,
+  RATING_SHARE,
 }
 
 @Immutable
@@ -176,8 +190,18 @@ data class ActiveDialogState(
   val showOffsetSheet: Boolean = false,
   val showAudioSheet: Boolean = false,
   val showSubtitleSheet: Boolean = false,
+  val showAudioEnhancerSheet: Boolean = false,
+  val showBookmarksSheet: Boolean = false,
+  val showQueueSheet: Boolean = false,
+  val showSyncRadar: Boolean = false,
   val showLeaveConfirm: Boolean = false,
   val showChatDrawer: Boolean = false,
+  val showIntermissionPicker: Boolean = false,
+  val showRatingSheet: Boolean = false,
+  val showInviteQrSheet: Boolean = false,
+  val showScrapbookSheet: Boolean = false,
+  val showPollCreator: Boolean = false,
+  val showSleepTimerSheet: Boolean = false,
 ) {
   val hasBlockingOverlay: Boolean
     get() = showCreateRoom ||
@@ -188,6 +212,16 @@ data class ActiveDialogState(
       showOffsetSheet ||
       showAudioSheet ||
       showSubtitleSheet ||
+      showAudioEnhancerSheet ||
+      showBookmarksSheet ||
+      showQueueSheet ||
+      showSyncRadar ||
       showLeaveConfirm ||
-      showChatDrawer
+      showChatDrawer ||
+      showIntermissionPicker ||
+      showRatingSheet ||
+      showInviteQrSheet ||
+      showScrapbookSheet ||
+      showPollCreator ||
+      showSleepTimerSheet
 }

@@ -15,7 +15,38 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
+import android.net.Uri
+import android.widget.Toast
+import com.example.audio.CinemaAudioFxController
+import com.example.audio.CinemaAudioPreset
+import com.example.audio.CinemaSubtitleStyle
+import com.example.audio.SubtitleColorChoice
+import com.example.audio.VoiceNoteRules
+import com.example.audio.VoiceNoteSyncEngine
+import com.example.CineSyncApplication
+import com.example.cinema.CinemaHaptics
+import com.example.cinema.CinemaSleepTimer
+import com.example.cinema.ClarityRewindState
+import com.example.cinema.IntermissionState
+import com.example.cinema.LivePoll
+import com.example.cinema.MemoryCardRenderer
+import com.example.cinema.MovieNightFunEngine
+import com.example.cinema.PartnerPresence
+import com.example.cinema.QuickRepliesCodec
+import com.example.cinema.SleepTimerMode
+import com.example.cinema.SleepTimerState
+import com.example.cinema.SmartClarityRewind
+import com.example.cinema.SpoilerChatCodec
+import com.example.perf.LowRamPerformanceGuard
+import com.example.perf.TurboLiteMode
 import com.example.data.CineSyncPrefs
+import com.example.data.MovieMemory
+import com.example.data.MovieMood
+import com.example.data.SceneBookmark
+import com.example.data.ScrapbookStats
+import com.example.data.WatchHistoryCodec
+import com.example.data.WatchHistoryEntry
+import com.example.data.WatchMemoryScrapbook
 import com.example.model.ActiveDialogState
 import com.example.model.ChatMessage
 import com.example.model.ConnectionState
@@ -33,13 +64,21 @@ import com.example.model.UpdateManifest
 import com.example.model.VideoResizeOption
 import com.example.model.WatchMode
 import com.example.player.CineSyncExoFactory
+import com.example.player.DualSubtitleEngine
+import com.example.player.EpisodeItem
+import com.example.player.SeriesQueueEngine
+import com.example.player.SubtitleCue
 import com.example.player.YouTubePlayerHandle
 import com.example.service.PlaybackSyncService
 import com.example.sync.PlaybackSyncController
+import com.example.sync.PureBase64
 import com.example.sync.RoomCrypto
 import com.example.sync.SyncTransportEngine
 import com.example.ui.components.MAX_CONCURRENT_REACTIONS
+import com.example.ui.components.PointerRipple
+import com.example.ui.components.ScreenPointerMath
 import com.example.ui.components.UpdaterUiState
+import com.example.ui.theme.CinemaMoodTheme
 import com.example.update.AppUpdater
 import com.example.update.UpdateCheckResult
 import com.example.update.UpdateDownloadResult
@@ -65,10 +104,21 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val transport = SyncTransportEngine()
   private val syncController = PlaybackSyncController()
   private val updater = AppUpdater(application)
+  private val audioFx = CinemaAudioFxController()
+  val queueEngine = SeriesQueueEngine()
+
   private val audioManager = application.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
   private var audioFocusRequest: AudioFocusRequest? = null
 
   private val selfSenderId: String = UUID.randomUUID().toString().take(12)
+
+  private val voiceEngine = VoiceNoteSyncEngine(
+    context = application,
+    scope = viewModelScope,
+    onApplyMovieVolume = { vol -> exoPlayer?.volume = vol },
+    onDuckStateChanged = { state -> _voiceDuckState.value = state },
+    onPlaybackFinished = { _incomingVoiceLabel.value = "" },
+  )
 
   val displayName: StateFlow<String> = prefs.displayName
     .stateIn(viewModelScope, SharingStarted.Eagerly, "Cinema Fan")
@@ -76,8 +126,52 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     .stateIn(viewModelScope, SharingStarted.Eagerly, "")
   val githubRepoOverride: StateFlow<String> = prefs.githubRepoOverride
     .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+  val autoPipEnabled: StateFlow<Boolean> = prefs.autoPipEnabled
+    .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+  val muteVoiceNotes: StateFlow<Boolean> = prefs.muteVoiceNotes
+    .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+  val skipIntroSeconds: StateFlow<Int> = prefs.skipIntroSeconds
+    .stateIn(viewModelScope, SharingStarted.Eagerly, SeriesQueueEngine.DEFAULT_SKIP_INTRO_SECONDS)
+  val eyeCareDimFraction: StateFlow<Float> = prefs.eyeCareDimFraction
+    .stateIn(viewModelScope, SharingStarted.Eagerly, 0f)
+  val audioPreset: StateFlow<CinemaAudioPreset> = prefs.audioPreset
+    .stateIn(viewModelScope, SharingStarted.Eagerly, CinemaAudioPreset.ORIGINAL)
   val recentRooms: StateFlow<List<RecentRoom>> = prefs.recentRooms
     .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+  val watchHistory: StateFlow<List<WatchHistoryEntry>> = prefs.watchHistory
+    .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+  val moodTheme: StateFlow<CinemaMoodTheme> = prefs.moodTheme
+    .stateIn(viewModelScope, SharingStarted.Eagerly, CinemaMoodTheme.OBSIDIAN_GOLD)
+  val hapticsEnabled: StateFlow<Boolean> = prefs.hapticsEnabled
+    .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+  val memories: StateFlow<List<MovieMemory>> = prefs.memories
+    .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+  val turboLiteMode: StateFlow<TurboLiteMode> = prefs.turboLiteMode
+    .stateIn(viewModelScope, SharingStarted.Eagerly, TurboLiteMode.AUTO)
+  val customQuickReplies: StateFlow<List<String>> = prefs.customQuickReplies
+    .stateIn(viewModelScope, SharingStarted.Eagerly, QuickRepliesCodec.DEFAULTS)
+
+  private val deviceRamPair: Pair<Boolean, Long> = LowRamPerformanceGuard.detectDeviceRam(application)
+  val deviceRamLabel: String = LowRamPerformanceGuard.formatRamGb(deviceRamPair.second)
+
+  private val _turboLiteEnabled = MutableStateFlow(
+    LowRamPerformanceGuard.shouldEnableTurboLite(TurboLiteMode.AUTO, deviceRamPair.first, deviceRamPair.second),
+  )
+  val turboLiteEnabled: StateFlow<Boolean> = _turboLiteEnabled.asStateFlow()
+
+  private val _cacheSizeLabel = MutableStateFlow("0.0 MB")
+  val cacheSizeLabel: StateFlow<String> = _cacheSizeLabel.asStateFlow()
+
+  private val _portraitTheaterMode = MutableStateFlow(false)
+  val portraitTheaterMode: StateFlow<Boolean> = _portraitTheaterMode.asStateFlow()
+
+  private val _clarityRewindState = MutableStateFlow(ClarityRewindState())
+  val clarityRewindState: StateFlow<ClarityRewindState> = _clarityRewindState.asStateFlow()
+  private var clarityRewindJob: Job? = null
+
+  private val _sleepTimerState = MutableStateFlow(SleepTimerState())
+  val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
+  private var sleepTimerJob: Job? = null
 
   val connectionState: StateFlow<ConnectionState> = transport.connectionState
 
@@ -91,6 +185,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val pickedMovieUri: StateFlow<String> = _pickedMovieUri.asStateFlow()
   private val _pickedMovieTitle = MutableStateFlow("")
   val pickedMovieTitle: StateFlow<String> = _pickedMovieTitle.asStateFlow()
+
+  private val _queueEpisodes = MutableStateFlow<List<EpisodeItem>>(emptyList())
+  val queueEpisodes: StateFlow<List<EpisodeItem>> = _queueEpisodes.asStateFlow()
+  private val _queueIndex = MutableStateFlow(0)
+  val queueIndex: StateFlow<Int> = _queueIndex.asStateFlow()
+  private val _nextEpisodeCountdown = MutableStateFlow<Int?>(null)
+  val nextEpisodeCountdown: StateFlow<Int?> = _nextEpisodeCountdown.asStateFlow()
+  private var autoNextDismissedForIndex = -1
 
   private val _prefillRoom = MutableStateFlow<RecentRoom?>(null)
   val prefillRoom: StateFlow<RecentRoom?> = _prefillRoom.asStateFlow()
@@ -111,15 +213,20 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val cinemaFocusMode: StateFlow<Boolean> = _cinemaFocusMode.asStateFlow()
   private val _isLandscape = MutableStateFlow(false)
   val isLandscape: StateFlow<Boolean> = _isLandscape.asStateFlow()
+  private val _inPipMode = MutableStateFlow(false)
+  val inPipMode: StateFlow<Boolean> = _inPipMode.asStateFlow()
   private val _resizeOption = MutableStateFlow(VideoResizeOption.FIT)
   val resizeOption: StateFlow<VideoResizeOption> = _resizeOption.asStateFlow()
 
-  private val _subtitleConfig = MutableStateFlow(SubtitleConfig())
-  val subtitleConfig: StateFlow<SubtitleConfig> = _subtitleConfig.asStateFlow()
+  private val _subtitleStyle = MutableStateFlow(CinemaSubtitleStyle())
+  val subtitleStyle: StateFlow<CinemaSubtitleStyle> = _subtitleStyle.asStateFlow()
   private val _audioTracks = MutableStateFlow<List<TrackItem>>(emptyList())
   val audioTracks: StateFlow<List<TrackItem>> = _audioTracks.asStateFlow()
   private val _subtitleTracks = MutableStateFlow<List<TrackItem>>(emptyList())
   val subtitleTracks: StateFlow<List<TrackItem>> = _subtitleTracks.asStateFlow()
+
+  private val _bookmarks = MutableStateFlow<List<SceneBookmark>>(emptyList())
+  val bookmarks: StateFlow<List<SceneBookmark>> = _bookmarks.asStateFlow()
 
   private val _syncMetrics = MutableStateFlow(SyncMetrics())
   val syncMetrics: StateFlow<SyncMetrics> = _syncMetrics.asStateFlow()
@@ -137,6 +244,15 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _countdownNumber = MutableStateFlow<Int?>(null)
   val countdownNumber: StateFlow<Int?> = _countdownNumber.asStateFlow()
 
+  private val _isRecordingVoice = MutableStateFlow(false)
+  val isRecordingVoice: StateFlow<Boolean> = _isRecordingVoice.asStateFlow()
+  private val _recordingElapsedSec = MutableStateFlow(0)
+  val recordingElapsedSec: StateFlow<Int> = _recordingElapsedSec.asStateFlow()
+  private val _voiceDuckState = MutableStateFlow(VoiceNoteRules.DuckState.NORMAL)
+  val voiceDuckState: StateFlow<VoiceNoteRules.DuckState> = _voiceDuckState.asStateFlow()
+  private val _incomingVoiceLabel = MutableStateFlow("")
+  val incomingVoiceLabel: StateFlow<String> = _incomingVoiceLabel.asStateFlow()
+
   private val _chatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
   val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
   private val _latestToast = MutableStateFlow<ChatMessage?>(null)
@@ -151,12 +267,56 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _updaterState = MutableStateFlow<UpdaterUiState>(UpdaterUiState.Idle)
   val updaterState: StateFlow<UpdaterUiState> = _updaterState.asStateFlow()
 
+  // V3 Cinema Soul State
+  private val _pointerModeEnabled = MutableStateFlow(false)
+  val pointerModeEnabled: StateFlow<Boolean> = _pointerModeEnabled.asStateFlow()
+  private val _pointerRipples = MutableStateFlow<List<PointerRipple>>(emptyList())
+  val pointerRipples: StateFlow<List<PointerRipple>> = _pointerRipples.asStateFlow()
+  private var pointerSeq = 1L
+
+  private val _intermissionState = MutableStateFlow(IntermissionState())
+  val intermissionState: StateFlow<IntermissionState> = _intermissionState.asStateFlow()
+  private var intermissionJob: Job? = null
+
+  private val _activePoll = MutableStateFlow<LivePoll?>(null)
+  val activePoll: StateFlow<LivePoll?> = _activePoll.asStateFlow()
+  private var pollExpiryJob: Job? = null
+
+  private val _partnerPresence = MutableStateFlow(PartnerPresence.WATCHING)
+  val partnerPresence: StateFlow<PartnerPresence> = _partnerPresence.asStateFlow()
+  private var lastNudgeSentMs = 0L
+  private val _nudgeCooldownSec = MutableStateFlow(0)
+  val nudgeCooldownSec: StateFlow<Int> = _nudgeCooldownSec.asStateFlow()
+  private var nudgeCooldownJob: Job? = null
+
+  private val _secondarySubCues = MutableStateFlow<List<SubtitleCue>>(emptyList())
+  val secondarySubCues: StateFlow<List<SubtitleCue>> = _secondarySubCues.asStateFlow()
+  private val _secondarySubName = MutableStateFlow("")
+  val secondarySubName: StateFlow<String> = _secondarySubName.asStateFlow()
+  private val _secondarySubEnabled = MutableStateFlow(false)
+  val secondarySubEnabled: StateFlow<Boolean> = _secondarySubEnabled.asStateFlow()
+  private val _secondarySubSizeSp = MutableStateFlow(15f)
+  val secondarySubSizeSp: StateFlow<Float> = _secondarySubSizeSp.asStateFlow()
+  private val _secondarySubColor = MutableStateFlow(SubtitleColorChoice.WARM_YELLOW)
+  val secondarySubColor: StateFlow<SubtitleColorChoice> = _secondarySubColor.asStateFlow()
+
+  private val _sessionReactionsCount = MutableStateFlow(0)
+  val sessionReactionsCount: StateFlow<Int> = _sessionReactionsCount.asStateFlow()
+  private val _partnerRating = MutableStateFlow(0)
+  val partnerRating: StateFlow<Int> = _partnerRating.asStateFlow()
+  private val _partnerMood = MutableStateFlow<MovieMood?>(null)
+  val partnerMood: StateFlow<MovieMood?> = _partnerMood.asStateFlow()
+  private val _partnerRatingNote = MutableStateFlow("")
+  val partnerRatingNote: StateFlow<String> = _partnerRatingNote.asStateFlow()
+
   var exoPlayer: ExoPlayer? = null
     private set
   val ytHandle = YouTubePlayerHandle()
 
   private var syncLoopJob: Job? = null
   private var countdownJob: Job? = null
+  private var nextEpJob: Job? = null
+  private var recordTimerJob: Job? = null
   private var toastJob: Job? = null
   private var calibrationJob: Job? = null
   private var suppressLocalBroadcast = false
@@ -166,6 +326,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val pingSendTimes = HashMap<Long, Long>()
   private var pingSeq = 0L
   private var lastPartnerAudioPause = false
+  private var historyTickCounter = 0
+  private var pendingSeekOnReadyMs = 0L
 
   private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
     when (focusChange) {
@@ -188,6 +350,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   init {
     viewModelScope.launch {
+      _subtitleStyle.value = prefs.subtitleStyle.first()
+    }
+    viewModelScope.launch {
       transport.incomingEvents.collect(::handleIncomingEvent)
     }
     viewModelScope.launch {
@@ -204,17 +369,295 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         _syncMetrics.update { it.copy(activeBroker = endpoint) }
       }
     }
+    viewModelScope.launch {
+      prefs.turboLiteMode.collect { mode ->
+        _turboLiteEnabled.value = LowRamPerformanceGuard.shouldEnableTurboLite(
+          mode = mode,
+          isLowRamDevice = deviceRamPair.first,
+          totalRamBytes = deviceRamPair.second,
+        )
+      }
+    }
+    (getApplication<Application>() as? CineSyncApplication)?.onMemoryTrimListener = {
+      handleMemoryTrim()
+    }
+    refreshCacheSize()
   }
+
+  private fun handleMemoryTrim() {
+    _chatMessages.update { list ->
+      if (list.size > LowRamPerformanceGuard.TURBO_CHAT_TRIM_LIMIT) {
+        list.takeLast(LowRamPerformanceGuard.TURBO_CHAT_TRIM_LIMIT)
+      } else {
+        list
+      }
+    }
+    _pointerRipples.value = emptyList()
+    _latestToast.value = null
+    refreshCacheSize()
+  }
+
+  // ---- Deep Link & PiP ----
+
+  fun handleDeepLinkUri(uriString: String) {
+    val parsed = RoomCrypto.parseDeepLink(uriString) ?: return
+    val (code, pin, ip) = parsed
+    _prefillRoom.value = RecentRoom(
+      roomCode = code,
+      roomPin = pin,
+      title = "Room $code",
+      watchMode = WatchMode.LOCAL,
+      isHost = false,
+      transportMode = if (ip.isNotBlank()) TransportMode.LAN_DIRECT else TransportMode.CLOUD_WSS,
+      lanHostIp = ip,
+    )
+    if (_activeSession.value == null) {
+      _dialogs.value = ActiveDialogState(showJoinRoom = true)
+    }
+  }
+
+  fun shouldEnterPipOnLeave(): Boolean =
+    autoPipEnabled.value && _activeSession.value != null && _isPlaying.value
+
+  fun setInPipMode(inPip: Boolean) {
+    _inPipMode.value = inPip
+    if (inPip) {
+      _dialogs.update { it.copy(showChatDrawer = false) }
+    }
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(
+        SyncEventType.PRESENCE,
+        text = if (inPip) PartnerPresence.IN_PIP.name else PartnerPresence.WATCHING.name,
+      )
+    }
+  }
+
+  // ---- Media / Queue Selection ----
 
   fun setPickedMovie(uri: String, title: String) {
     _pickedMovieUri.value = uri
     _pickedMovieTitle.value = title
+    queueEngine.setQueue(listOf(EpisodeItem(uri, title)), startAtIndex = 0)
+    syncQueueState()
+  }
+
+  fun setPickedQueue(items: List<EpisodeItem>, startPlayingIfActive: Boolean = false) {
+    if (items.isEmpty()) return
+    queueEngine.setQueue(items, startAtIndex = 0)
+    syncQueueState()
+    val first = queueEngine.currentEpisode ?: return
+    _pickedMovieUri.value = first.uri
+    _pickedMovieTitle.value = first.title
+    autoNextDismissedForIndex = -1
+    if (startPlayingIfActive && _activeSession.value != null) {
+      loadQueueEpisode(0, emitToPartner = true)
+    }
+  }
+
+  fun loadQueueEpisode(index: Int, emitToPartner: Boolean = true) {
+    val ep = queueEngine.jumpToIndex(index) ?: return
+    syncQueueState()
+    cancelNextEpisodeCountdown(emitToPartner = false)
+    autoNextDismissedForIndex = -1
+    val s = _activeSession.value ?: return
+    val updated = s.copy(mediaRef = ep.uri, mediaTitle = ep.title, watchMode = WatchMode.LOCAL)
+    _activeSession.value = updated
+    pendingSeekOnReadyMs = 0L
+    prepareMediaPlayer(updated)
+    applyLocalPlay(emitToPartner = false, posMs = 0L)
+    if (emitToPartner && !s.isSolo) {
+      emitEvent(SyncEventType.QUEUE_NEXT, positionMs = index.toLong(), mediaTitle = ep.title)
+    }
+  }
+
+  fun playNextEpisodeTogether() {
+    if (!queueEngine.hasNext) return
+    val nextIdx = queueEngine.currentIndex + 1
+    loadQueueEpisode(nextIdx, emitToPartner = true)
+  }
+
+  fun cancelNextEpisodeCountdown(emitToPartner: Boolean = true) {
+    nextEpJob?.cancel()
+    nextEpJob = null
+    _nextEpisodeCountdown.value = null
+    autoNextDismissedForIndex = queueEngine.currentIndex
+    if (emitToPartner) {
+      emitEvent(SyncEventType.QUEUE_CANCEL)
+    }
+  }
+
+  private fun startNextEpisodeCountdown() {
+    if (nextEpJob != null || !queueEngine.hasNext) return
+    if (autoNextDismissedForIndex == queueEngine.currentIndex) return
+    nextEpJob = viewModelScope.launch {
+      for (sec in SeriesQueueEngine.AUTO_NEXT_COUNTDOWN_SEC downTo 1) {
+        _nextEpisodeCountdown.value = sec
+        delay(1000L)
+      }
+      _nextEpisodeCountdown.value = null
+      nextEpJob = null
+      playNextEpisodeTogether()
+    }
+  }
+
+  private fun syncQueueState() {
+    _queueEpisodes.value = queueEngine.episodes
+    _queueIndex.value = queueEngine.currentIndex
   }
 
   fun setExternalSubtitle(uri: String, name: String) {
-    _subtitleConfig.update { it.copy(externalUri = uri, externalName = name, enabled = true) }
+    _subtitleStyle.update { it.copy(externalUri = uri, externalName = name, enabled = true) }
     reloadExoMediaKeepPosition()
   }
+
+  fun updateSubtitleStyle(style: CinemaSubtitleStyle) {
+    _subtitleStyle.value = style
+    exoPlayer?.let { CineSyncExoFactory.setSubtitlesEnabled(it, style.enabled) }
+    viewModelScope.launch { prefs.saveSubtitleStyle(style) }
+  }
+
+  // ---- Audio Enhancer / Eye-Care / Skip Intro ----
+
+  fun selectAudioPreset(preset: CinemaAudioPreset) {
+    viewModelScope.launch { prefs.setAudioPreset(preset) }
+    val sessionId = exoPlayer?.audioSessionId ?: 0
+    val applied = audioFx.applyPreset(sessionId, preset)
+    if (!applied && preset != CinemaAudioPreset.ORIGINAL) {
+      _partnerStatusPill.value = "Audio preset limited on this device"
+    }
+  }
+
+  fun setEyeCareDim(fraction: Float) {
+    viewModelScope.launch { prefs.setEyeCareDim(fraction.coerceIn(0f, 0.40f)) }
+  }
+
+  fun setSkipIntroPreset(seconds: Int) {
+    queueEngine.setSkipIntroPreset(seconds)
+    viewModelScope.launch { prefs.setSkipIntroSeconds(seconds) }
+  }
+
+  fun skipIntroTogether() {
+    if (!canControlPlayback()) return
+    val jumpMs = skipIntroSeconds.value * 1000L
+    val target = (currentPlaybackPositionMs() + jumpMs).coerceAtLeast(0L)
+    applyLocalSeek(target, emitToPartner = true)
+    emitEvent(SyncEventType.SKIP_INTRO, positionMs = target, note = "${skipIntroSeconds.value}s")
+    _partnerStatusPill.value = "Skipped intro (+${skipIntroSeconds.value}s)"
+  }
+
+  fun setMuteVoiceNotes(muted: Boolean) {
+    viewModelScope.launch { prefs.setMuteVoiceNotes(muted) }
+    if (muted) voiceEngine.stopVoicePlayback()
+  }
+
+  // ---- Voice Push-to-Talk ----
+
+  fun startVoiceRecording() {
+    if (_activeSession.value?.isSolo != false) return
+    if (_isRecordingVoice.value) return
+    val started = voiceEngine.startRecording()
+    if (!started) {
+      _partnerStatusPill.value = "Mic unavailable"
+      return
+    }
+    _isRecordingVoice.value = true
+    _recordingElapsedSec.value = 0
+    emitEvent(SyncEventType.PRESENCE, text = PartnerPresence.SPEAKING.name)
+    recordTimerJob?.cancel()
+    recordTimerJob = viewModelScope.launch {
+      var elapsed = 0
+      while (elapsed < 10 && isActive) {
+        delay(1000L)
+        elapsed++
+        _recordingElapsedSec.value = elapsed
+      }
+      if (_isRecordingVoice.value) {
+        stopVoiceRecordingAndSend()
+      }
+    }
+  }
+
+  fun stopVoiceRecordingAndSend() {
+    recordTimerJob?.cancel()
+    recordTimerJob = null
+    if (!_isRecordingVoice.value) return
+    _isRecordingVoice.value = false
+    emitEvent(SyncEventType.PRESENCE, text = PartnerPresence.WATCHING.name)
+    viewModelScope.launch {
+      val audioBytes = voiceEngine.stopRecordingAndReadBytes()
+      if (audioBytes == null) {
+        _partnerStatusPill.value = "Voice clip too short or over 35KB"
+        return@launch
+      }
+      val base64Audio = PureBase64.encode(audioBytes)
+      if (!VoiceNoteRules.isEncryptedPayloadAllowed(base64Audio.length)) {
+        _partnerStatusPill.value = "Voice clip exceeded 50KB limit"
+        return@launch
+      }
+      emitEvent(SyncEventType.VOICE_NOTE, text = base64Audio)
+      addSystemMessage("Sent encrypted voice note (${audioBytes.size / 1024}KB)")
+    }
+  }
+
+  fun cancelVoiceRecording() {
+    recordTimerJob?.cancel()
+    recordTimerJob = null
+    _isRecordingVoice.value = false
+    emitEvent(SyncEventType.PRESENCE, text = PartnerPresence.WATCHING.name)
+    voiceEngine.stopRecordingAndDiscard()
+  }
+
+  // ---- Shared Scene Bookmarks ----
+
+  fun addBookmarkAtCurrentScene(label: String) {
+    val s = _activeSession.value ?: return
+    val ts = currentPlaybackPositionMs()
+    val bm = SceneBookmark(
+      id = UUID.randomUUID().toString().take(8),
+      timestampMs = ts,
+      label = label.trim().take(40).ifBlank { "Favorite scene 🔥" },
+      createdBy = displayName.value,
+      createdAtMs = System.currentTimeMillis(),
+    )
+    val updated = WatchHistoryCodec.upsertBookmark(_bookmarks.value, bm)
+    _bookmarks.value = updated
+    persistBookmarks(s, updated)
+    if (!s.isSolo) {
+      emitEvent(
+        SyncEventType.BOOKMARK_ADD,
+        positionMs = ts,
+        text = bm.label,
+        messageId = bm.id,
+      )
+    }
+    addSystemMessage("Bookmarked: ${bm.label}")
+  }
+
+  fun deleteBookmark(id: String) {
+    val s = _activeSession.value ?: return
+    val updated = WatchHistoryCodec.removeBookmark(_bookmarks.value, id)
+    _bookmarks.value = updated
+    persistBookmarks(s, updated)
+    if (!s.isSolo) {
+      emitEvent(SyncEventType.BOOKMARK_REMOVE, messageId = id)
+    }
+  }
+
+  fun jumpToBookmark(bm: SceneBookmark) {
+    if (!canControlPlayback()) return
+    applyLocalSeek(bm.timestampMs, emitToPartner = true)
+    _partnerStatusPill.value = "Jumped to: ${bm.label}"
+  }
+
+  private fun persistBookmarks(session: RoomSession, list: List<SceneBookmark>) {
+    val key = bookmarkKeyFor(session)
+    viewModelScope.launch { prefs.saveBookmarksForRoom(key, list) }
+  }
+
+  private fun bookmarkKeyFor(session: RoomSession): String =
+    if (session.isSolo) "solo_${session.mediaTitle.hashCode()}" else session.roomCode
+
+  // ---- Dialog controls ----
 
   fun openCreateRoom() {
     _prefillRoom.value = null
@@ -226,22 +669,24 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _dialogs.update { it.copy(showJoinRoom = true) }
   }
 
-  fun openSoloSetup() {
-    _dialogs.update { it.copy(showSoloSetup = true) }
-  }
-
-  fun openSettings() {
-    _dialogs.update { it.copy(showSettings = true) }
-  }
-
+  fun openSoloSetup() = _dialogs.update { it.copy(showSoloSetup = true) }
+  fun openSettings() = _dialogs.update { it.copy(showSettings = true) }
   fun openUpdater() {
     _dialogs.update { it.copy(showSettings = false, showUpdater = true) }
     checkForUpdates()
   }
-
   fun openOffsetSheet() = _dialogs.update { it.copy(showOffsetSheet = true) }
   fun openAudioSheet() = _dialogs.update { it.copy(showAudioSheet = true) }
   fun openSubtitleSheet() = _dialogs.update { it.copy(showSubtitleSheet = true) }
+  fun openAudioEnhancerSheet() = _dialogs.update { it.copy(showAudioEnhancerSheet = true) }
+  fun openBookmarksSheet() = _dialogs.update { it.copy(showBookmarksSheet = true) }
+  fun openQueueSheet() = _dialogs.update { it.copy(showQueueSheet = true) }
+  fun openSyncRadar() = _dialogs.update { it.copy(showSyncRadar = true) }
+  fun openIntermissionPicker() = _dialogs.update { it.copy(showIntermissionPicker = true) }
+  fun openRatingSheet() = _dialogs.update { it.copy(showRatingSheet = true) }
+  fun openInviteQrSheet() = _dialogs.update { it.copy(showInviteQrSheet = true) }
+  fun openScrapbookSheet() = _dialogs.update { it.copy(showScrapbookSheet = true) }
+  fun openSleepTimerSheet() = _dialogs.update { it.copy(showSleepTimerSheet = true) }
   fun toggleChatDrawer() {
     _dialogs.update { it.copy(showChatDrawer = !it.showChatDrawer) }
     _latestToast.value = null
@@ -252,14 +697,360 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _dialogs.value = ActiveDialogState()
   }
 
-  fun saveSettings(name: String, broker: String, repo: String) {
+  fun saveSettings(name: String, broker: String, repo: String, autoPip: Boolean) {
     viewModelScope.launch {
-      prefs.saveSettings(name, broker, repo)
+      prefs.saveSettings(name, broker, repo, autoPip)
     }
+  }
+
+  fun setMoodTheme(theme: CinemaMoodTheme) {
+    viewModelScope.launch { prefs.setMoodTheme(theme) }
+  }
+
+  fun setHapticsEnabled(enabled: Boolean) {
+    viewModelScope.launch { prefs.setHapticsEnabled(enabled) }
+  }
+
+  fun setTurboLiteMode(mode: TurboLiteMode) {
+    _turboLiteEnabled.value = LowRamPerformanceGuard.shouldEnableTurboLite(
+      mode = mode,
+      isLowRamDevice = deviceRamPair.first,
+      totalRamBytes = deviceRamPair.second,
+    )
+    viewModelScope.launch { prefs.setTurboLiteMode(mode) }
+  }
+
+  fun refreshCacheSize() {
+    viewModelScope.launch(Dispatchers.IO) {
+      val bytes = LowRamPerformanceGuard.computeCacheBytes(getApplication<Application>().cacheDir)
+      _cacheSizeLabel.value = LowRamPerformanceGuard.formatCacheMb(bytes)
+    }
+  }
+
+  fun cleanCacheNow() {
+    viewModelScope.launch(Dispatchers.IO) {
+      val cacheDir = getApplication<Application>().cacheDir
+      val freed = LowRamPerformanceGuard.sweepOrphanedCache(cacheDir, deleteAllSubCaches = true)
+      val remaining = LowRamPerformanceGuard.computeCacheBytes(cacheDir)
+      _cacheSizeLabel.value = LowRamPerformanceGuard.formatCacheMb(remaining)
+      withContext(Dispatchers.Main) {
+        Toast.makeText(
+          getApplication(),
+          "Cleaned ${LowRamPerformanceGuard.formatCacheMb(freed)}",
+          Toast.LENGTH_SHORT,
+        ).show()
+      }
+    }
+  }
+
+  fun addQuickReply(raw: String) {
+    val updated = QuickRepliesCodec.addPhrase(customQuickReplies.value, raw)
+    viewModelScope.launch { prefs.saveQuickReplies(updated) }
+  }
+
+  fun updateQuickReply(index: Int, raw: String) {
+    val updated = QuickRepliesCodec.updatePhrase(customQuickReplies.value, index, raw)
+    viewModelScope.launch { prefs.saveQuickReplies(updated) }
+  }
+
+  fun removeQuickReply(index: Int) {
+    val updated = QuickRepliesCodec.removePhrase(customQuickReplies.value, index)
+    viewModelScope.launch { prefs.saveQuickReplies(updated) }
+  }
+
+  fun resetQuickReplies() {
+    viewModelScope.launch { prefs.saveQuickReplies(QuickRepliesCodec.DEFAULTS) }
+  }
+
+  // ---- V3 Pointer, Intermission, Mini-Polls, Presence, Nudge ----
+
+  fun togglePointerMode() {
+    _pointerModeEnabled.update { !it }
+  }
+
+  fun sendPointer(xNorm: Float, yNorm: Float) {
+    val cx = ScreenPointerMath.clampNormalized(xNorm)
+    val cy = ScreenPointerMath.clampNormalized(yNorm)
+    spawnPointerRipple(cx, cy, displayName.value, isMine = true)
+    CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.POINTER, text = ScreenPointerMath.encodeCoords(cx, cy))
+    }
+  }
+
+  private fun spawnPointerRipple(x: Float, y: Float, sender: String, isMine: Boolean) {
+    val id = pointerSeq++
+    val ripple = PointerRipple(
+      id = id,
+      xNorm = x,
+      yNorm = y,
+      senderName = sender,
+      spawnedAtMs = System.currentTimeMillis(),
+      isMine = isMine,
+    )
+    val cap = LowRamPerformanceGuard.maxPointerRipples(_turboLiteEnabled.value)
+    _pointerRipples.update { ScreenPointerMath.appendCapped(it, ripple).takeLast(cap) }
+    viewModelScope.launch {
+      delay(ScreenPointerMath.RIPPLE_DURATION_MS + 150L)
+      _pointerRipples.update { list -> list.filterNot { it.id == id } }
+    }
+  }
+
+  fun startIntermission(minutes: Int, emitToPartner: Boolean = true) {
+    _dialogs.update { it.copy(showIntermissionPicker = false) }
+    val safeMin = minutes.coerceIn(1, 30)
+    val next = MovieNightFunEngine.startIntermission(safeMin, displayName.value)
+    _intermissionState.value = next
+    applyLocalPause(emitToPartner = false)
+    if (emitToPartner && _activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.INTERMISSION_START, positionMs = safeMin.toLong())
+    }
+    startIntermissionTicker()
+  }
+
+  private fun startIntermissionTicker() {
+    intermissionJob?.cancel()
+    intermissionJob = viewModelScope.launch {
+      while (isActive && _intermissionState.value.active) {
+        delay(1000L)
+        val ticked = MovieNightFunEngine.tickIntermission(_intermissionState.value)
+        _intermissionState.value = ticked
+        if (!ticked.active) {
+          applyLocalPlay(emitToPartner = false)
+          break
+        }
+      }
+    }
+  }
+
+  fun markIntermissionReady() {
+    val updated = MovieNightFunEngine.markReady(_intermissionState.value, isSelf = true, ready = true)
+    _intermissionState.value = updated
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.INTERMISSION_READY, ready = true)
+    }
+    if (!updated.active) {
+      intermissionJob?.cancel()
+      applyLocalPlay(emitToPartner = true)
+    }
+  }
+
+  fun resumeFromIntermissionNow() {
+    intermissionJob?.cancel()
+    _intermissionState.value = IntermissionState()
+    applyLocalPlay(emitToPartner = true)
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.INTERMISSION_READY, ready = true, note = "force")
+    }
+  }
+
+  fun createPoll(question: String, optionA: String, optionB: String) {
+    val q = question.trim().take(80)
+    if (q.isEmpty()) return
+    val poll = LivePoll(
+      id = UUID.randomUUID().toString().take(8),
+      question = q,
+      optionA = optionA.trim().take(24).ifBlank { "Yes" },
+      optionB = optionB.trim().take(24).ifBlank { "No" },
+      createdBy = displayName.value,
+      expiresAtMs = System.currentTimeMillis() + MovieNightFunEngine.POLL_LIFETIME_MS,
+    )
+    showLivePoll(poll)
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.POLL_CREATE, text = MovieNightFunEngine.encodePollPayload(poll))
+    }
+  }
+
+  fun votePoll(optionIndex: Int) {
+    val current = _activePoll.value ?: return
+    val updated = MovieNightFunEngine.applyPollVote(current, isSelf = true, optionIndex = optionIndex)
+    _activePoll.value = updated
+    CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.POLL_VOTE, messageId = current.id, positionMs = optionIndex.toLong())
+    }
+  }
+
+  fun dismissPoll() {
+    pollExpiryJob?.cancel()
+    _activePoll.value = null
+  }
+
+  private fun showLivePoll(poll: LivePoll) {
+    pollExpiryJob?.cancel()
+    _activePoll.value = poll
+    pollExpiryJob = viewModelScope.launch {
+      delay(MovieNightFunEngine.POLL_LIFETIME_MS)
+      if (_activePoll.value?.id == poll.id) _activePoll.value = null
+    }
+  }
+
+  fun setTypingPresence(typing: Boolean) {
+    if (_activeSession.value?.isSolo != false) return
+    val presence = if (typing) PartnerPresence.TYPING else PartnerPresence.WATCHING
+    emitEvent(SyncEventType.PRESENCE, text = presence.name)
+  }
+
+  fun sendNudge() {
+    val now = System.currentTimeMillis()
+    if (!MovieNightFunEngine.canSendNudge(lastNudgeSentMs, now)) {
+      _partnerStatusPill.value = "Nudge cooldown: ${nudgeCooldownSec.value}s"
+      return
+    }
+    lastNudgeSentMs = now
+    CinemaHaptics.pulseNudge(getApplication(), hapticsEnabled.value)
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.NUDGE)
+      _partnerStatusPill.value = "Sent gentle nudge 👋"
+    }
+    nudgeCooldownJob?.cancel()
+    nudgeCooldownJob = viewModelScope.launch {
+      while (isActive) {
+        val rem = MovieNightFunEngine.nudgeRemainingCooldownSec(lastNudgeSentMs, System.currentTimeMillis())
+        _nudgeCooldownSec.value = rem
+        if (rem <= 0) break
+        delay(500L)
+      }
+    }
+  }
+
+  // ---- V3 Dual Subtitles (.SRT / .VTT) ----
+
+  fun loadSecondarySubtitle(uriString: String, fileName: String) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val parsed = try {
+        val uri = Uri.parse(uriString)
+        getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
+          val maxBytes = 2 * 1024 * 1024
+          val buf = ByteArray(maxBytes)
+          var total = 0
+          while (total < maxBytes) {
+            val read = stream.read(buf, total, maxBytes - total)
+            if (read <= 0) break
+            total += read
+          }
+          val text = String(buf, 0, total, Charsets.UTF_8)
+          DualSubtitleEngine.parse(text)
+        }.orEmpty()
+      } catch (_: Throwable) {
+        emptyList()
+      }
+      withContext(Dispatchers.Main) {
+        if (parsed.isNotEmpty()) {
+          _secondarySubCues.value = parsed
+          _secondarySubName.value = fileName
+          _secondarySubEnabled.value = true
+          Toast.makeText(getApplication(), "Loaded ${parsed.size} dual subtitle cues", Toast.LENGTH_SHORT).show()
+        } else {
+          Toast.makeText(getApplication(), "No valid .SRT/.VTT cues found", Toast.LENGTH_SHORT).show()
+        }
+      }
+    }
+  }
+
+  fun setSecondarySubEnabled(enabled: Boolean) { _secondarySubEnabled.value = enabled }
+  fun setSecondarySubSizeSp(sizeSp: Float) { _secondarySubSizeSp.value = sizeSp.coerceIn(12f, 24f) }
+  fun setSecondarySubColor(choice: SubtitleColorChoice) { _secondarySubColor.value = choice }
+  fun clearSecondarySubtitle() {
+    _secondarySubCues.value = emptyList()
+    _secondarySubName.value = ""
+    _secondarySubEnabled.value = false
+  }
+
+  // ---- V3 Movie Night Memory Card & Scrapbook ----
+
+  private fun buildMemorySnapshot(rating: Int, mood: MovieMood, note: String): MovieMemory {
+    val s = _activeSession.value
+    val topBm = _bookmarks.value.firstOrNull()
+    val safeTitle = s?.mediaTitle?.ifBlank { "Movie Night" } ?: "Movie Night"
+    return MovieMemory(
+      id = "${s?.roomCode.orEmpty()}_${safeTitle.hashCode()}",
+      title = safeTitle,
+      dateMs = System.currentTimeMillis(),
+      durationMs = currentDurationMs(),
+      myRating = rating.coerceIn(1, 5),
+      partnerRating = _partnerRating.value,
+      myMood = mood,
+      partnerMood = _partnerMood.value,
+      note = note.trim().take(100),
+      reactionsCount = _sessionReactionsCount.value,
+      topBookmarkLabel = topBm?.label.orEmpty(),
+      topBookmarkMs = topBm?.timestampMs ?: 0L,
+    )
+  }
+
+  fun saveAndSyncRatingMemory(rating: Int, mood: MovieMood, note: String) {
+    val memory = buildMemorySnapshot(rating, mood, note)
+    viewModelScope.launch { prefs.saveMemory(memory) }
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.RATING_SHARE, text = WatchMemoryScrapbook.encodeRatingSync(rating, mood, note))
+    }
+    _dialogs.update { it.copy(showRatingSheet = false) }
+    Toast.makeText(getApplication(), "Saved to Our Scrapbook!", Toast.LENGTH_SHORT).show()
+  }
+
+  fun exportMemoryPngToGallery(rating: Int, mood: MovieMood, note: String) {
+    val memory = buildMemorySnapshot(rating, mood, note)
+    viewModelScope.launch(Dispatchers.IO) {
+      prefs.saveMemory(memory)
+      val uri = MemoryCardRenderer.saveToGallery(getApplication(), memory)
+      withContext(Dispatchers.Main) {
+        Toast.makeText(
+          getApplication(),
+          if (uri != null) "Ticket saved to Pictures/CineSync" else "Could not save ticket image",
+          Toast.LENGTH_SHORT,
+        ).show()
+      }
+    }
+  }
+
+  fun shareMemoryCardImage(rating: Int, mood: MovieMood, note: String) {
+    val memory = buildMemorySnapshot(rating, mood, note)
+    viewModelScope.launch { prefs.saveMemory(memory) }
+    MemoryCardRenderer.shareMemoryCard(getApplication(), memory)
+  }
+
+  fun shareSavedMemory(memory: MovieMemory) {
+    MemoryCardRenderer.shareMemoryCard(getApplication(), memory)
+  }
+
+  fun deleteMemory(id: String) {
+    viewModelScope.launch { prefs.removeMemory(id) }
+  }
+
+  fun buildCurrentRoomDeepLink(): String {
+    val s = _activeSession.value ?: return ""
+    val lanIp = if (s.transportMode == TransportMode.LAN_DIRECT && s.isHost) {
+      SyncTransportEngine.findLocalWifiIpv4().orEmpty()
+    } else {
+      s.lanHostIp
+    }
+    return RoomCrypto.buildJoinDeepLink(s.roomCode, s.roomPin, lanIp)
   }
 
   fun removeRecentRoom(code: String) {
     viewModelScope.launch { prefs.removeRecentRoom(code) }
+  }
+
+  fun removeWatchHistory(key: String) {
+    viewModelScope.launch { prefs.removeWatchHistory(key) }
+  }
+
+  fun resumeFromHistory(entry: WatchHistoryEntry) {
+    startRoom(
+      roomCode = entry.roomCode,
+      roomPin = entry.roomPin,
+      isHost = entry.isHost,
+      isSolo = entry.roomCode == "SOLO",
+      watchMode = entry.watchMode,
+      mediaRef = entry.mediaRef,
+      mediaTitle = entry.title,
+      transportMode = entry.transportMode,
+      lanHostIp = entry.lanHostIp,
+      policy = ControlPolicy.EVERYONE,
+      initialSeekMs = entry.lastPositionMs,
+      initialOffsetMs = entry.sceneOffsetMs,
+    )
   }
 
   fun startRoom(
@@ -273,6 +1064,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     transportMode: TransportMode,
     lanHostIp: String,
     policy: ControlPolicy,
+    initialSeekMs: Long = 0L,
+    initialOffsetMs: Long = 0L,
   ) {
     val session = RoomSession(
       roomCode = if (isSolo) "SOLO" else RoomCrypto.normalizeRoomCode(roomCode),
@@ -296,17 +1089,38 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _selfReady.value = false
     _partnerReady.value = false
     _countdownNumber.value = null
+    _nextEpisodeCountdown.value = null
     _isLocked.value = false
     _cinemaFocusMode.value = false
     _isPlaying.value = false
-    _ytPositionMs.value = 0L
+    _pointerModeEnabled.value = false
+    _pointerRipples.value = emptyList()
+    _intermissionState.value = IntermissionState()
+    _activePoll.value = null
+    _partnerPresence.value = PartnerPresence.WATCHING
+    _sessionReactionsCount.value = 0
+    _partnerRating.value = 0
+    _partnerMood.value = null
+    _partnerRatingNote.value = ""
+    _ytPositionMs.value = initialSeekMs
     _ytDurationMs.value = 0L
-    lastHostPosMs = 0L
+    lastHostPosMs = initialSeekMs
     lastHostPlaying = false
     lastHostSentAtMs = 0L
+    pendingSeekOnReadyMs = initialSeekMs
+    autoNextDismissedForIndex = -1
     syncController.resetCalibration()
-    syncController.setSceneOffsetMs(0L)
-    _syncMetrics.value = SyncMetrics()
+    syncController.setSceneOffsetMs(initialOffsetMs)
+    _syncMetrics.value = SyncMetrics(userSceneOffsetMs = syncController.userSceneOffsetMs)
+
+    if (watchMode == WatchMode.LOCAL && queueEngine.episodes.none { it.uri == mediaRef }) {
+      queueEngine.setQueue(listOf(EpisodeItem(mediaRef, mediaTitle)), 0)
+      syncQueueState()
+    }
+
+    viewModelScope.launch {
+      _bookmarks.value = prefs.bookmarksForRoom(bookmarkKeyFor(session)).first()
+    }
 
     prepareMediaPlayer(session)
     requestAudioFocus()
@@ -333,32 +1147,63 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         addSystemMessage("Room ${session.roomCode} encrypted with AES-256-GCM")
         startSyncHeartbeatLoop()
       }
+    } else {
+      startSyncHeartbeatLoop()
     }
   }
 
   fun leaveRoom() {
+    saveWatchHistorySnapshot()
     val session = _activeSession.value
     if (session != null && !session.isSolo) {
       emitEvent(SyncEventType.LEAVE)
     }
     syncLoopJob?.cancel()
     countdownJob?.cancel()
+    nextEpJob?.cancel()
+    recordTimerJob?.cancel()
     calibrationJob?.cancel()
     toastJob?.cancel()
+    intermissionJob?.cancel()
+    pollExpiryJob?.cancel()
+    nudgeCooldownJob?.cancel()
+    clarityRewindJob?.cancel()
+    sleepTimerJob?.cancel()
+    restoreClarityRewindSettingsIfNeeded()
+    exoPlayer?.volume = 1.0f
+    voiceEngine.releaseAll()
+    audioFx.release()
     transport.stop()
     PlaybackSyncService.stop(getApplication())
     releaseExoPlayer()
     abandonAudioFocus()
+
+    viewModelScope.launch(Dispatchers.IO) {
+      LowRamPerformanceGuard.sweepOrphanedCache(getApplication<Application>().cacheDir)
+      refreshCacheSize()
+    }
 
     _activeSession.value = null
     _dialogs.value = ActiveDialogState()
     _isPlaying.value = false
     _isBuffering.value = false
     _isLandscape.value = false
+    _portraitTheaterMode.value = false
+    _inPipMode.value = false
     _isLocked.value = false
     _cinemaFocusMode.value = false
+    _isRecordingVoice.value = false
+    _pointerModeEnabled.value = false
+    _pointerRipples.value = emptyList()
+    _intermissionState.value = IntermissionState()
+    _clarityRewindState.value = ClarityRewindState()
+    _sleepTimerState.value = SleepTimerState()
+    _activePoll.value = null
+    _partnerPresence.value = PartnerPresence.WATCHING
     _countdownNumber.value = null
+    _nextEpisodeCountdown.value = null
     _partnerStatusPill.value = ""
+    _incomingVoiceLabel.value = ""
     _chatMessages.value = emptyList()
   }
 
@@ -368,7 +1213,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun togglePlayPause() {
-    val session = _activeSession.value ?: return
     if (!canControlPlayback()) {
       _partnerStatusPill.value = "Host controls playback"
       return
@@ -376,6 +1220,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     val pos = currentPlaybackPositionMs()
     if (_isPlaying.value) {
       applyLocalPause(emitToPartner = true, posMs = pos)
+      saveWatchHistorySnapshot()
     } else {
       applyLocalPlay(emitToPartner = true, posMs = pos)
     }
@@ -383,12 +1228,35 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   fun seekTo(targetMs: Long) {
     if (!canControlPlayback()) return
-    val clamped = targetMs.coerceAtLeast(0L)
-    applyLocalSeek(clamped, emitToPartner = true)
+    applyLocalSeek(targetMs.coerceAtLeast(0L), emitToPartner = true)
   }
 
   fun seekDelta(deltaMs: Long) {
     seekTo(currentPlaybackPositionMs() + deltaMs)
+  }
+
+  fun forceResyncNow() {
+    runClockCalibrationBurst()
+    val s = _activeSession.value ?: return
+    if (s.isSolo) return
+    if (s.isHost) {
+      emitEvent(
+        SyncEventType.SEEK,
+        positionMs = currentPlaybackPositionMs(),
+        isPlaying = _isPlaying.value,
+      )
+      _partnerStatusPill.value = "Sent exact scene sync"
+    } else if (lastHostSentAtMs > 0L) {
+      val expected = syncController.expectedLocalPosition(
+        hostPosMs = lastHostPosMs,
+        hostSentAtMs = lastHostSentAtMs,
+        hostIsPlaying = lastHostPlaying,
+        localNowMs = System.currentTimeMillis(),
+      )
+      applyLocalSeek(expected, emitToPartner = false)
+      applyPlaybackSpeed(PlaybackSyncController.NORMAL_SPEED)
+      _partnerStatusPill.value = "Re-synced to host"
+    }
   }
 
   fun toggleReady() {
@@ -415,10 +1283,117 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   fun toggleLock() = _isLocked.update { !it }
   fun toggleFocusMode() = _cinemaFocusMode.update { !it }
-  fun toggleLandscape() = _isLandscape.update { !it }
+  fun toggleLandscape() {
+    val next = !_isLandscape.value
+    _isLandscape.value = next
+    if (next) _portraitTheaterMode.value = false
+  }
+  fun togglePortraitTheaterMode() {
+    val next = !_portraitTheaterMode.value
+    _portraitTheaterMode.value = next
+    if (next) {
+      _isLandscape.value = false
+      _dialogs.update { it.copy(showChatDrawer = false) }
+    }
+  }
   fun cycleResizeMode() {
     val values = VideoResizeOption.entries
     _resizeOption.update { values[(values.indexOf(it) + 1) % values.size] }
+  }
+
+  // ---- V4 Smart Clarity Rewind & Gentle Sleep Timer ----
+
+  fun triggerSmartClarityRewind() {
+    val s = _activeSession.value ?: return
+    if (!canControlPlayback()) return
+    val currentPos = currentPlaybackPositionMs()
+    val target = SmartClarityRewind.computeRewindTargetMs(currentPos)
+    applyLocalSeek(target, emitToPartner = true)
+
+    val prevState = _clarityRewindState.value
+    val nextState = SmartClarityRewind.activate(
+      currentAudioPreset = audioPreset.value,
+      currentSubtitlesEnabled = _subtitleStyle.value.enabled,
+      alreadyActiveState = prevState,
+    )
+    _clarityRewindState.value = nextState
+
+    if (s.watchMode != WatchMode.YOUTUBE) {
+      exoPlayer?.let { player ->
+        audioFx.applyPreset(player.audioSessionId, CinemaAudioPreset.DIALOGUE)
+        CineSyncExoFactory.setSubtitlesEnabled(player, true)
+      }
+      _subtitleStyle.update { it.copy(enabled = true) }
+    }
+    _partnerStatusPill.value = "Clarity boost (-8s • 10s)"
+
+    clarityRewindJob?.cancel()
+    clarityRewindJob = viewModelScope.launch {
+      while (isActive && _clarityRewindState.value.active) {
+        delay(1000L)
+        val (ticked, shouldRestore) = SmartClarityRewind.tick(_clarityRewindState.value)
+        _clarityRewindState.value = ticked
+        if (shouldRestore) {
+          applyRestoredClaritySettings(ticked)
+          break
+        }
+      }
+    }
+  }
+
+  private fun restoreClarityRewindSettingsIfNeeded() {
+    val st = _clarityRewindState.value
+    if (st.active) {
+      applyRestoredClaritySettings(st)
+      _clarityRewindState.value = ClarityRewindState()
+    }
+  }
+
+  private fun applyRestoredClaritySettings(st: ClarityRewindState) {
+    exoPlayer?.let { player ->
+      audioFx.applyPreset(player.audioSessionId, st.savedAudioPreset)
+      CineSyncExoFactory.setSubtitlesEnabled(player, st.savedSubtitlesEnabled)
+    }
+    _subtitleStyle.update { it.copy(enabled = st.savedSubtitlesEnabled) }
+  }
+
+  fun setSleepTimer(mode: SleepTimerMode) {
+    sleepTimerJob?.cancel()
+    val startState = CinemaSleepTimer.start(mode)
+    _sleepTimerState.value = startState
+    exoPlayer?.volume = 1.0f
+    if (mode == SleepTimerMode.OFF) {
+      _partnerStatusPill.value = "Sleep timer off"
+      return
+    }
+    _partnerStatusPill.value = "Sleep timer: ${mode.label}"
+    if (mode == SleepTimerMode.END_OF_EPISODE) return
+
+    sleepTimerJob = viewModelScope.launch {
+      while (isActive && _sleepTimerState.value.isActive) {
+        delay(1000L)
+        val (next, shouldPause) = CinemaSleepTimer.tick(_sleepTimerState.value)
+        _sleepTimerState.value = next
+        if (shouldPause) {
+          pauseForSleepTimer()
+          break
+        } else if (next.fadingOut) {
+          exoPlayer?.volume = CinemaSleepTimer.computeFadeVolume(next.remainingSec)
+        }
+      }
+    }
+  }
+
+  private fun pauseForSleepTimer() {
+    applyLocalPause(emitToPartner = true)
+    exoPlayer?.volume = 1.0f
+    _sleepTimerState.value = SleepTimerState()
+    val notice = "Sleep timer paused playback 🌙"
+    addSystemMessage(notice)
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.CHAT, text = notice, messageId = UUID.randomUUID().toString().take(8))
+    }
+    saveWatchHistorySnapshot()
   }
 
   fun setSceneOffsetMs(offsetMs: Long) {
@@ -439,42 +1414,32 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   fun selectSubtitleTrack(item: TrackItem) {
     val p = exoPlayer ?: return
-    _subtitleConfig.update { it.copy(enabled = true) }
+    _subtitleStyle.update { it.copy(enabled = true) }
     CineSyncExoFactory.selectTrack(p, C.TRACK_TYPE_TEXT, item)
     refreshTrackLists(p.currentTracks)
   }
 
-  fun setSubtitlesEnabled(enabled: Boolean) {
-    _subtitleConfig.update { it.copy(enabled = enabled) }
-    exoPlayer?.let { CineSyncExoFactory.setSubtitlesEnabled(it, enabled) }
-  }
-
-  fun setSubtitleSize(sp: Float) {
-    _subtitleConfig.update { it.copy(sizeSp = sp.coerceIn(13f, 28f)) }
-  }
-
-  fun setSubtitleDelay(delayMs: Long) {
-    _subtitleConfig.update { it.copy(delayMs = delayMs.coerceIn(-15_000L, 15_000L)) }
-  }
-
-  fun sendChatMessage(text: String) {
-    val trimmed = text.trim().take(280)
-    if (trimmed.isEmpty()) return
+  fun sendChatMessage(text: String, isSpoiler: Boolean = false) {
+    val rawTrimmed = text.trim().take(280)
+    if (rawTrimmed.isEmpty()) return
+    val payload = SpoilerChatCodec.wrap(rawTrimmed, isSpoiler)
     val id = UUID.randomUUID().toString().take(8)
     val msg = ChatMessage(
       id = id,
       senderId = selfSenderId,
       senderName = displayName.value,
-      text = trimmed,
+      text = payload,
       timestampMs = System.currentTimeMillis(),
       isMine = true,
     )
     appendChat(msg)
-    emitEvent(SyncEventType.CHAT, text = trimmed, messageId = id)
+    emitEvent(SyncEventType.CHAT, text = payload, messageId = id)
   }
 
   fun sendReaction(emoji: String) {
+    _sessionReactionsCount.update { it + 1 }
     spawnReaction(emoji)
+    CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
     emitEvent(SyncEventType.REACTION, text = emoji)
   }
 
@@ -495,6 +1460,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   fun onYouTubeReady() {
     ytHandle.requestPoll()
+    if (pendingSeekOnReadyMs > 0L) {
+      ytHandle.seekTo(pendingSeekOnReadyMs)
+      pendingSeekOnReadyMs = 0L
+    }
     emitMediaMeta()
   }
 
@@ -533,6 +1502,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     )
   }
 
+  fun currentPositionForUi(): Long = currentPlaybackPositionMs()
+
   fun checkForUpdates() {
     viewModelScope.launch {
       _updaterState.value = UpdaterUiState.Checking
@@ -568,8 +1539,32 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
 
   override fun onCleared() {
+    (getApplication<Application>() as? CineSyncApplication)?.onMemoryTrimListener = null
     leaveRoom()
     super.onCleared()
+  }
+
+  private fun saveWatchHistorySnapshot() {
+    val s = _activeSession.value ?: return
+    val pos = currentPlaybackPositionMs()
+    val dur = currentDurationMs()
+    if (s.mediaTitle.isBlank() && s.mediaRef.isBlank()) return
+    val entry = WatchHistoryEntry(
+      key = "${s.roomCode}_${s.mediaTitle}",
+      roomCode = s.roomCode,
+      roomPin = s.roomPin,
+      title = s.mediaTitle,
+      mediaRef = s.mediaRef,
+      watchMode = s.watchMode,
+      transportMode = s.transportMode,
+      lanHostIp = s.lanHostIp,
+      isHost = s.isHost,
+      lastPositionMs = pos,
+      durationMs = dur,
+      sceneOffsetMs = syncController.userSceneOffsetMs,
+      updatedAtMs = System.currentTimeMillis(),
+    )
+    viewModelScope.launch { prefs.upsertWatchHistory(entry) }
   }
 
   private fun prepareMediaPlayer(session: RoomSession) {
@@ -582,12 +1577,34 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         refreshTrackLists(tracks)
       }
 
+      override fun onAudioSessionIdChanged(audioSessionId: Int) {
+        if (audioPreset.value != CinemaAudioPreset.ORIGINAL) {
+          audioFx.applyPreset(audioSessionId, audioPreset.value)
+        }
+      }
+
       override fun onPlaybackStateChanged(playbackState: Int) {
         val buffering = playbackState == Player.STATE_BUFFERING
         _isBuffering.value = buffering
         if (playbackState == Player.STATE_READY) {
           val dur = player.duration.coerceAtLeast(0L)
           if (dur > 0L) updateLocalDuration(dur)
+          if (pendingSeekOnReadyMs > 0L) {
+            player.seekTo(pendingSeekOnReadyMs)
+            pendingSeekOnReadyMs = 0L
+          }
+          if (audioPreset.value != CinemaAudioPreset.ORIGINAL) {
+            audioFx.applyPreset(player.audioSessionId, audioPreset.value)
+          }
+        }
+        if (playbackState == Player.STATE_ENDED) {
+          if (_sleepTimerState.value.mode == SleepTimerMode.END_OF_EPISODE) {
+            pauseForSleepTimer()
+          } else if (queueEngine.hasNext) {
+            startNextEpisodeCountdown()
+          } else {
+            _dialogs.update { it.copy(showRatingSheet = true) }
+          }
         }
         if (buffering && !session.isSolo && _isPlaying.value) {
           emitEvent(SyncEventType.BUFFERING, positionMs = player.currentPosition.coerceAtLeast(0L))
@@ -604,7 +1621,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
     })
 
-    val mediaItem = CineSyncExoFactory.buildMediaItem(session.watchMode, session.mediaRef, _subtitleConfig.value)
+    val subConfig = SubtitleConfig(
+      enabled = _subtitleStyle.value.enabled,
+      sizeSp = _subtitleStyle.value.sizeSp,
+      delayMs = _subtitleStyle.value.delayMs,
+      externalUri = _subtitleStyle.value.externalUri,
+      externalName = _subtitleStyle.value.externalName,
+    )
+    val mediaItem = CineSyncExoFactory.buildMediaItem(session.watchMode, session.mediaRef, subConfig)
     if (mediaItem != null) {
       player.setMediaItem(mediaItem)
       player.prepare()
@@ -618,7 +1642,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     if (session.watchMode == WatchMode.YOUTUBE) return
     val savedPos = player.currentPosition.coerceAtLeast(0L)
     val wasPlaying = player.isPlaying
-    val mediaItem = CineSyncExoFactory.buildMediaItem(session.watchMode, session.mediaRef, _subtitleConfig.value) ?: return
+    val subConfig = SubtitleConfig(
+      enabled = _subtitleStyle.value.enabled,
+      sizeSp = _subtitleStyle.value.sizeSp,
+      delayMs = _subtitleStyle.value.delayMs,
+      externalUri = _subtitleStyle.value.externalUri,
+      externalName = _subtitleStyle.value.externalName,
+    )
+    val mediaItem = CineSyncExoFactory.buildMediaItem(session.watchMode, session.mediaRef, subConfig) ?: return
     player.setMediaItem(mediaItem)
     player.prepare()
     player.seekTo(savedPos)
@@ -626,6 +1657,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
 
   private fun releaseExoPlayer() {
+    audioFx.release()
     exoPlayer?.release()
     exoPlayer = null
     _audioTracks.value = emptyList()
@@ -741,15 +1773,28 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       while (isActive) {
         delay(2000L)
         val s = _activeSession.value ?: break
-        if (s.isSolo) break
-        if (s.watchMode == WatchMode.YOUTUBE) {
-          ytHandle.requestPoll()
+        if (s.watchMode == WatchMode.YOUTUBE) ytHandle.requestPoll()
+
+        val pos = currentPlaybackPositionMs()
+        val dur = currentDurationMs()
+        if (s.watchMode == WatchMode.LOCAL && queueEngine.shouldOfferAutoNext(pos, dur)) {
+          startNextEpisodeCountdown()
         }
+
+        // Persist "Resume Together" position every 10 seconds
+        historyTickCounter++
+        if (historyTickCounter >= 5 && pos > 3000L) {
+          historyTickCounter = 0
+          saveWatchHistorySnapshot()
+        }
+
+        if (s.isSolo) continue
+
         if (s.isHost) {
           emitEvent(
             SyncEventType.HEARTBEAT,
-            positionMs = currentPlaybackPositionMs(),
-            durationMs = currentDurationMs(),
+            positionMs = pos,
+            durationMs = dur,
             isPlaying = _isPlaying.value,
           )
         } else if (lastHostSentAtMs > 0L && _isPlaying.value && lastHostPlaying) {
@@ -759,11 +1804,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
             hostIsPlaying = true,
             localNowMs = System.currentTimeMillis(),
           )
-          val local = currentPlaybackPositionMs()
-          val decision = syncController.evaluateDrift(expected, local)
+          val decision = syncController.evaluateDrift(expected, pos)
           when (decision) {
             PlaybackSyncController.DriftDecision.Hold -> {
-              _syncMetrics.update { it.copy(lastDriftMs = expected - local) }
+              _syncMetrics.update { it.copy(lastDriftMs = expected - pos) }
             }
             is PlaybackSyncController.DriftDecision.SpeedAdjust -> {
               applyPlaybackSpeed(decision.speed)
@@ -795,13 +1839,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     countdownJob = viewModelScope.launch {
       for (n in 3 downTo 1) {
         _countdownNumber.value = n
+        CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
         delay(950L)
       }
       _countdownNumber.value = null
       _selfReady.value = false
       _partnerReady.value = false
       applyLocalPlay(emitToPartner = false)
-      val wait = (targetRemoteStartAtMs - syncController.syncedNow(System.currentTimeMillis()))
+      val wait = targetRemoteStartAtMs - syncController.syncedNow(System.currentTimeMillis())
       if (wait in 1..400) delay(wait)
     }
   }
@@ -860,9 +1905,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           triggerSynchronizedCountdown()
         }
       }
-      SyncEventType.COUNTDOWN -> {
-        runCountdownLocally(event.countdownStartAtMs)
-      }
+      SyncEventType.COUNTDOWN -> runCountdownLocally(event.countdownStartAtMs)
       SyncEventType.PLAY -> {
         lastHostPosMs = event.positionMs
         lastHostSentAtMs = event.sentAtMs
@@ -887,12 +1930,16 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         _partnerStatusPill.value = "${event.senderName} paused"
         applyLocalPause(emitToPartner = false)
       }
-      SyncEventType.SEEK -> {
+      SyncEventType.SEEK, SyncEventType.SKIP_INTRO -> {
         lastHostPosMs = event.positionMs
         lastHostSentAtMs = event.sentAtMs
         val target = (event.positionMs + syncController.userSceneOffsetMs).coerceAtLeast(0L)
         applyLocalSeek(target, emitToPartner = false)
-        _partnerStatusPill.value = "${event.senderName} jumped to scene"
+        _partnerStatusPill.value = if (event.type == SyncEventType.SKIP_INTRO) {
+          "${event.senderName} skipped intro"
+        } else {
+          "${event.senderName} jumped to scene"
+        }
       }
       SyncEventType.BUFFERING -> {
         if (_isPlaying.value) {
@@ -926,7 +1973,98 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         }
       }
       SyncEventType.REACTION -> {
-        if (event.text.isNotBlank()) spawnReaction(event.text)
+        if (event.text.isNotBlank()) {
+          _sessionReactionsCount.update { it + 1 }
+          spawnReaction(event.text)
+          CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
+        }
+      }
+      SyncEventType.VOICE_NOTE -> {
+        if (muteVoiceNotes.value) return
+        if (!VoiceNoteRules.isEncryptedPayloadAllowed(event.text.length)) return
+        val audioBytes = PureBase64.decode(event.text) ?: return
+        if (VoiceNoteRules.isRawPayloadAllowed(audioBytes.size)) {
+          _incomingVoiceLabel.value = "${event.senderName} speaking…"
+          voiceEngine.playDecryptedVoiceNote(audioBytes)
+          addSystemMessage("Voice note from ${event.senderName}")
+        }
+      }
+      SyncEventType.POINTER -> {
+        val coords = ScreenPointerMath.decodeCoords(event.text) ?: return
+        spawnPointerRipple(coords.first, coords.second, event.senderName, isMine = false)
+      }
+      SyncEventType.INTERMISSION_START -> {
+        val mins = event.positionMs.toInt().coerceIn(1, 30)
+        _intermissionState.value = MovieNightFunEngine.startIntermission(mins, event.senderName)
+        applyLocalPause(emitToPartner = false)
+        startIntermissionTicker()
+        _partnerStatusPill.value = "${event.senderName} started a ${mins}m intermission"
+      }
+      SyncEventType.INTERMISSION_READY -> {
+        if (event.note == "force") {
+          intermissionJob?.cancel()
+          _intermissionState.value = IntermissionState()
+          applyLocalPlay(emitToPartner = false)
+        } else {
+          val updated = MovieNightFunEngine.markReady(_intermissionState.value, isSelf = false, ready = event.ready)
+          _intermissionState.value = updated
+          if (!updated.active) {
+            intermissionJob?.cancel()
+            applyLocalPlay(emitToPartner = false)
+            _partnerStatusPill.value = "Both ready — resuming!"
+          }
+        }
+      }
+      SyncEventType.POLL_CREATE -> {
+        val poll = MovieNightFunEngine.decodePollPayload(event.text, event.senderName, System.currentTimeMillis())
+        if (poll != null) showLivePoll(poll)
+      }
+      SyncEventType.POLL_VOTE -> {
+        val current = _activePoll.value ?: return
+        if (current.id == event.messageId) {
+          _activePoll.value = MovieNightFunEngine.applyPollVote(current, isSelf = false, optionIndex = event.positionMs.toInt())
+        }
+      }
+      SyncEventType.PRESENCE -> {
+        val parsed = PartnerPresence.entries.firstOrNull { it.name == event.text } ?: PartnerPresence.WATCHING
+        _partnerPresence.value = parsed
+      }
+      SyncEventType.NUDGE -> {
+        CinemaHaptics.pulseNudge(getApplication(), hapticsEnabled.value)
+        _partnerStatusPill.value = "${event.senderName} nudged you 👋"
+      }
+      SyncEventType.RATING_SHARE -> {
+        val decoded = WatchMemoryScrapbook.decodeRatingSync(event.text) ?: return
+        _partnerRating.value = decoded.first
+        _partnerMood.value = decoded.second
+        _partnerRatingNote.value = decoded.third
+        _partnerStatusPill.value = "${event.senderName} rated ${"★".repeat(decoded.first)}"
+      }
+      SyncEventType.QUEUE_NEXT -> {
+        val idx = event.positionMs.toInt()
+        if (idx in queueEngine.episodes.indices) {
+          loadQueueEpisode(idx, emitToPartner = false)
+          _partnerStatusPill.value = "Next episode together!"
+        }
+      }
+      SyncEventType.QUEUE_CANCEL -> cancelNextEpisodeCountdown(emitToPartner = false)
+      SyncEventType.BOOKMARK_ADD -> {
+        val bm = SceneBookmark(
+          id = event.messageId.ifBlank { UUID.randomUUID().toString().take(8) },
+          timestampMs = event.positionMs.coerceAtLeast(0L),
+          label = event.text.take(40).ifBlank { "Shared bookmark" },
+          createdBy = event.senderName,
+          createdAtMs = event.sentAtMs,
+        )
+        val updated = WatchHistoryCodec.upsertBookmark(_bookmarks.value, bm)
+        _bookmarks.value = updated
+        persistBookmarks(session, updated)
+        _partnerStatusPill.value = "${event.senderName} bookmarked a scene"
+      }
+      SyncEventType.BOOKMARK_REMOVE -> {
+        val updated = WatchHistoryCodec.removeBookmark(_bookmarks.value, event.messageId)
+        _bookmarks.value = updated
+        persistBookmarks(session, updated)
       }
       SyncEventType.HEARTBEAT -> {
         if (!session.isHost) {
@@ -980,7 +2118,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
 
   private fun spawnReaction(emoji: String) {
-    val slot = reactionCursor % MAX_CONCURRENT_REACTIONS
+    val maxSlots = LowRamPerformanceGuard.maxReactions(_turboLiteEnabled.value).coerceAtMost(MAX_CONCURRENT_REACTIONS)
+    val slot = reactionCursor % maxSlots
     reactionCursor++
     val lane = ((slot * 0.14f) + 0.08f).coerceIn(0.05f, 0.92f)
     val particle = ReactionParticle(
@@ -991,7 +2130,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       active = true,
     )
     _reactions.update { current ->
-      current.toMutableList().also { it[slot] = particle }
+      current.toMutableList().also { list ->
+        list[slot] = particle
+        for (i in maxSlots until list.size) {
+          if (list[i].active) list[i] = ReactionParticle()
+        }
+      }
     }
   }
 

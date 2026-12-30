@@ -37,6 +37,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,23 +66,35 @@ import com.example.ui.theme.GlassChatSurface
 import com.example.ui.theme.GlassPillSurface
 import com.example.ui.theme.LockGreen
 
-val QUICK_CHAT_PILLS = listOf(
-  "Wait 1 min ⏸️",
-  "Rewind 10s ⏪",
-  "Sync perfect 👌",
-  "Break 🍿",
-)
+import androidx.compose.foundation.clickable
+import com.example.cinema.QuickRepliesCodec
+import com.example.cinema.SpoilerChatCodec
+
+val QUICK_CHAT_PILLS = QuickRepliesCodec.DEFAULTS
 
 @Composable
 fun ChatDrawerOverlay(
   visible: Boolean,
   messages: List<ChatMessage>,
+  quickReplies: List<String> = QuickRepliesCodec.DEFAULTS,
+  hasAudioPermission: Boolean = false,
+  onRequestAudioPermission: () -> Unit = {},
   onSendMessage: (String) -> Unit,
+  onSendSpoilerMessage: (String, Boolean) -> Unit = { txt, sp ->
+    onSendMessage(SpoilerChatCodec.wrap(txt, sp))
+  },
   onSendReaction: (String) -> Unit,
+  onCreatePoll: (question: String, optionA: String, optionB: String) -> Unit = { _, _, _ -> },
+  onTypingChanged: (Boolean) -> Unit = {},
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var draft by remember { mutableStateOf("") }
+  var spoilerArmed by remember { mutableStateOf(false) }
+  var showPollForm by remember { mutableStateOf(false) }
+  var pollQuestion by remember { mutableStateOf("Watch next episode?") }
+  var pollOptA by remember { mutableStateOf("Yes!") }
+  var pollOptB by remember { mutableStateOf("Tomorrow") }
   val listState = rememberLazyListState()
 
   LaunchedEffect(messages.size, visible) {
@@ -133,6 +147,16 @@ fun ChatDrawerOverlay(
             )
           }
           IconButton(
+            onClick = { showPollForm = !showPollForm },
+            modifier = Modifier.testTag("open_poll_creator_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Poll,
+              contentDescription = stringResource(R.string.cd_create_poll),
+              tint = if (showPollForm) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+            )
+          }
+          IconButton(
             onClick = onClose,
             modifier = Modifier.testTag("close_chat_button"),
           ) {
@@ -141,6 +165,65 @@ fun ChatDrawerOverlay(
               contentDescription = stringResource(R.string.cd_close),
               tint = MaterialTheme.colorScheme.onSurface,
             )
+          }
+        }
+
+        AnimatedVisibility(visible = showPollForm) {
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 10.dp, vertical = 4.dp),
+          ) {
+            Column(
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.padding(10.dp),
+            ) {
+              Text(
+                text = "Quick Live Poll (15s pill)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.secondary,
+              )
+              OutlinedTextField(
+                value = pollQuestion,
+                onValueChange = { pollQuestion = it.take(80) },
+                label = { Text("Question") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("poll_question_input"),
+              )
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                  value = pollOptA,
+                  onValueChange = { pollOptA = it.take(24) },
+                  label = { Text("Option A") },
+                  singleLine = true,
+                  modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                  value = pollOptB,
+                  onValueChange = { pollOptB = it.take(24) },
+                  label = { Text("Option B") },
+                  singleLine = true,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+              Button(
+                onClick = {
+                  val q = pollQuestion.trim()
+                  if (q.isNotEmpty()) {
+                    onCreatePoll(q, pollOptA.trim().ifBlank { "Yes" }, pollOptB.trim().ifBlank { "No" })
+                    showPollForm = false
+                  }
+                },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("launch_poll_button"),
+              ) {
+                Text("Launch Poll")
+              }
+            }
           }
         }
 
@@ -229,76 +312,37 @@ fun ChatDrawerOverlay(
           }
         }
 
-        // Input
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          OutlinedTextField(
-            value = draft,
-            onValueChange = { if (it.length <= 280) draft = it },
-            placeholder = {
-              Text(
-                text = "Message partner…",
-                style = MaterialTheme.typography.bodySmall,
-              )
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(18.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-              unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-              focusedBorderColor = MaterialTheme.colorScheme.secondary,
-              unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-            ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(
-              onSend = {
-                val trimmed = draft.trim()
-                if (trimmed.isNotEmpty()) {
-                  onSendMessage(trimmed)
-                  draft = ""
-                }
-              },
-            ),
-            modifier = Modifier
-              .weight(1f)
-              .testTag("chat_input"),
-          )
-          Surface(
-            onClick = {
-              val trimmed = draft.trim()
-              if (trimmed.isNotEmpty()) {
-                onSendMessage(trimmed)
-                draft = ""
-              }
-            },
-            color = MaterialTheme.colorScheme.primary,
-            shape = CircleShape,
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("send_chat_button"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Send,
-                contentDescription = stringResource(R.string.cd_send_message),
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-        }
+        // Zero-flicker landscape typing bar with custom quick replies, spoiler toggle & voice dictation
+        CinemaTypingBar(
+          draft = draft,
+          quickReplies = quickReplies,
+          spoilerArmed = spoilerArmed,
+          hasAudioPermission = hasAudioPermission,
+          onRequestAudioPermission = onRequestAudioPermission,
+          onDraftChange = { next ->
+            val wasEmpty = draft.isBlank()
+            draft = next
+            val isEmpty = next.isBlank()
+            if (wasEmpty != isEmpty) onTypingChanged(!isEmpty)
+          },
+          onToggleSpoiler = { spoilerArmed = !spoilerArmed },
+          onSend = { text, isSpoiler ->
+            onSendSpoilerMessage(text, isSpoiler)
+            draft = ""
+            spoilerArmed = false
+            onTypingChanged(false)
+          },
+          onQuickReplyTap = { phrase -> onSendMessage(phrase) },
+          applyImePadding = false,
+          modifier = Modifier.padding(bottom = 8.dp),
+        )
       }
     }
   }
 }
 
 @Composable
-private fun ChatBubble(msg: ChatMessage) {
+internal fun ChatBubble(msg: ChatMessage) {
   if (msg.isSystem) {
     Box(
       modifier = Modifier.fillMaxWidth(),
@@ -319,6 +363,10 @@ private fun ChatBubble(msg: ChatMessage) {
     return
   }
 
+  val isSpoiler = remember(msg.text) { SpoilerChatCodec.isSpoiler(msg.text) }
+  var revealed by remember(msg.id) { mutableStateOf(msg.isMine) }
+  val displayText = if (isSpoiler) SpoilerChatCodec.revealText(msg.text) else msg.text
+
   Column(
     modifier = Modifier.fillMaxWidth(),
     horizontalAlignment = if (msg.isMine) Alignment.End else Alignment.Start,
@@ -330,26 +378,38 @@ private fun ChatBubble(msg: ChatMessage) {
       modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
     )
     Surface(
-      color = if (msg.isMine) {
+      color = if (isSpoiler && !revealed) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+      } else if (msg.isMine) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
       } else {
         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f)
       },
       border = BorderStroke(
         width = 1.dp,
-        color = if (msg.isMine) {
+        color = if (isSpoiler && !revealed) {
+          MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+        } else if (msg.isMine) {
           MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
         } else {
           MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
         },
       ),
       shape = RoundedCornerShape(14.dp),
-      modifier = Modifier.widthIn(max = 240.dp),
+      modifier = Modifier
+        .widthIn(max = 240.dp)
+        .then(
+          if (isSpoiler) {
+            Modifier.clickable { revealed = !revealed }
+          } else {
+            Modifier
+          },
+        ),
     ) {
       Text(
-        text = msg.text,
+        text = if (isSpoiler && !revealed) "🙈 Spoiler — Tap to Reveal" else displayText,
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurface,
+        color = if (isSpoiler && !revealed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
       )
     }
@@ -396,10 +456,11 @@ fun ChatCornerToast(
               color = MaterialTheme.colorScheme.secondary,
               maxLines = 1,
             )
+            val toastSpoiler = SpoilerChatCodec.isSpoiler(message.text)
             Text(
-              text = message.text,
+              text = if (toastSpoiler) "🙈 Spoiler message — tap to open" else message.text,
               style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurface,
+              color = if (toastSpoiler) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )

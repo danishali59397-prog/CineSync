@@ -31,11 +31,13 @@ import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Theaters
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,25 +58,34 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.ScrapbookStats
+import com.example.data.WatchHistoryEntry
 import com.example.model.RecentRoom
 import com.example.model.TransportMode
-import com.example.ui.theme.CinemaCoral
+import com.example.ui.components.formatShortTime
 import com.example.ui.theme.LockGreen
-import com.example.ui.theme.OledObsidian
-import com.example.ui.theme.SyncCyan
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
   displayName: String,
   recentRooms: List<RecentRoom>,
+  watchHistory: List<WatchHistoryEntry> = emptyList(),
+  scrapbookStats: ScrapbookStats = ScrapbookStats(),
+  onOpenScrapbook: () -> Unit = {},
   onCreateRoomClick: () -> Unit,
   onJoinRoomClick: () -> Unit,
   onSoloWatchClick: () -> Unit,
+  onResumeHistory: (WatchHistoryEntry) -> Unit = {},
+  onDeleteHistory: (String) -> Unit = {},
   onRejoinRoom: (RecentRoom) -> Unit,
   onDeleteRecent: (String) -> Unit,
   onSettingsClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val accentPrimary = MaterialTheme.colorScheme.primary
+  val accentSecondary = MaterialTheme.colorScheme.secondary
+  val bgColor = MaterialTheme.colorScheme.background
   Box(
     modifier = modifier
       .fillMaxSize()
@@ -102,7 +113,7 @@ fun HomeScreen(
               .clip(RoundedCornerShape(12.dp))
               .background(
                 Brush.linearGradient(
-                  colors = listOf(CinemaCoral.copy(alpha = 0.28f), SyncCyan.copy(alpha = 0.28f)),
+                  colors = listOf(accentPrimary.copy(alpha = 0.28f), accentSecondary.copy(alpha = 0.28f)),
                 ),
               ),
             contentAlignment = Alignment.Center,
@@ -110,7 +121,7 @@ fun HomeScreen(
             Icon(
               imageVector = Icons.Rounded.Theaters,
               contentDescription = null,
-              tint = CinemaCoral,
+              tint = accentPrimary,
               modifier = Modifier.size(22.dp),
             )
           }
@@ -171,8 +182,8 @@ fun HomeScreen(
               .background(
                 Brush.horizontalGradient(
                   colors = listOf(
-                    OledObsidian.copy(alpha = 0.92f),
-                    OledObsidian.copy(alpha = 0.58f),
+                    bgColor.copy(alpha = 0.92f),
+                    bgColor.copy(alpha = 0.58f),
                     Color.Transparent,
                   ),
                 ),
@@ -228,7 +239,7 @@ fun HomeScreen(
           title = stringResource(R.string.home_create_room),
           subtitle = stringResource(R.string.home_create_room_desc),
           icon = Icons.Rounded.AddCircleOutline,
-          accent = CinemaCoral,
+          accent = accentPrimary,
           tag = "create_room_card",
           onClick = onCreateRoomClick,
         )
@@ -239,7 +250,7 @@ fun HomeScreen(
           title = stringResource(R.string.home_join_room),
           subtitle = stringResource(R.string.home_join_room_desc),
           icon = Icons.Rounded.GroupAdd,
-          accent = SyncCyan,
+          accent = accentSecondary,
           tag = "join_room_card",
           onClick = onJoinRoomClick,
         )
@@ -288,6 +299,139 @@ fun HomeScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+            }
+          }
+        }
+      }
+
+      // Our Scrapbook & Movie Nights Stats Card
+      item {
+        Surface(
+          onClick = onOpenScrapbook,
+          color = MaterialTheme.colorScheme.surfaceContainer,
+          border = BorderStroke(1.dp, accentPrimary.copy(alpha = 0.35f)),
+          shape = RoundedCornerShape(20.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("scrapbook_summary_card"),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(accentPrimary.copy(alpha = 0.16f)),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = stringResource(R.string.cd_scrapbook),
+                tint = accentPrimary,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.home_scrapbook_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              val hours = String.format(Locale.US, "%.1f", scrapbookStats.totalMinutes / 60f)
+              val avg = if (scrapbookStats.averageRating > 0f) {
+                String.format(Locale.US, "%.1f★", scrapbookStats.averageRating)
+              } else {
+                "—"
+              }
+              Text(
+                text = if (scrapbookStats.totalMovies == 0) {
+                  "Rate movies together to collect retro ticket memories"
+                } else {
+                  "${scrapbookStats.totalMovies} movies • ${hours}h • Avg $avg • ${scrapbookStats.totalReactions} reactions"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+
+      // Resume Together Watch History
+      if (watchHistory.isNotEmpty()) {
+        item {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.PlayArrow,
+              contentDescription = null,
+              tint = accentPrimary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = stringResource(R.string.home_resume_together),
+              style = MaterialTheme.typography.titleSmall,
+              color = accentPrimary,
+            )
+          }
+        }
+        items(watchHistory.take(5), key = { "hist_${it.key}" }) { entry ->
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, accentPrimary.copy(alpha = 0.28f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onResumeHistory(entry) },
+          ) {
+            Column(modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = entry.title.ifBlank { "Room ${entry.roomCode}" },
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = "${formatShortTime(entry.lastPositionMs)} / ${formatShortTime(entry.durationMs)} • ${entry.roomCode}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accentSecondary,
+                  )
+                }
+                IconButton(onClick = { onDeleteHistory(entry.key) }) {
+                  Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Remove from history",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              if (entry.durationMs > 0L) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                  progress = { (entry.lastPositionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0f, 1f) },
+                  color = accentPrimary,
+                  trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 10.dp)
+                    .height(4.dp)
+                    .clip(CircleShape),
+                )
+              }
             }
           }
         }

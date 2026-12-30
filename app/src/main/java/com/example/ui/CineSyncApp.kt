@@ -1,9 +1,12 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -30,19 +33,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.data.WatchMemoryScrapbook
 import com.example.navigation.BackNavigationLogic
+import com.example.player.EpisodeItem
+import com.example.player.SeriesQueueEngine
+import com.example.ui.components.AudioEnhancerAndEyeCareSheet
 import com.example.ui.components.AudioTrackSheet
+import com.example.ui.components.IntermissionPickerSheet
+import com.example.ui.components.InviteQrDialog
+import com.example.ui.components.RatingMemorySheet
 import com.example.ui.components.RoomSetupDialog
+import com.example.ui.components.SceneBookmarksSheet
+import com.example.ui.components.ScrapbookDialog
+import com.example.ui.components.SeriesQueueSheet
 import com.example.ui.components.SettingsDialog
-import com.example.ui.components.SubtitleSheet
+import com.example.ui.components.SleepTimerSheet
+import com.example.ui.components.SubtitleStudioSheet
 import com.example.ui.components.SyncOffsetSheet
+import com.example.ui.components.SyncRadarDialog
 import com.example.ui.components.UpdaterDialog
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PlayerRoomScreen
 import com.example.ui.theme.CinemaScrim
+import com.example.ui.theme.CineSyncTheme
 
 @Composable
 fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
@@ -52,26 +69,40 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val displayName by viewModel.displayName.collectAsStateWithLifecycle()
   val customBroker by viewModel.customBrokerUrl.collectAsStateWithLifecycle()
   val repoOverride by viewModel.githubRepoOverride.collectAsStateWithLifecycle()
+  val autoPip by viewModel.autoPipEnabled.collectAsStateWithLifecycle()
+  val muteVoiceNotes by viewModel.muteVoiceNotes.collectAsStateWithLifecycle()
+  val skipIntroSeconds by viewModel.skipIntroSeconds.collectAsStateWithLifecycle()
+  val eyeCareDim by viewModel.eyeCareDimFraction.collectAsStateWithLifecycle()
+  val audioPreset by viewModel.audioPreset.collectAsStateWithLifecycle()
   val recentRooms by viewModel.recentRooms.collectAsStateWithLifecycle()
+  val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
   val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
   val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
   val dialogs by viewModel.dialogs.collectAsStateWithLifecycle()
   val pickedMovieUri by viewModel.pickedMovieUri.collectAsStateWithLifecycle()
   val pickedMovieTitle by viewModel.pickedMovieTitle.collectAsStateWithLifecycle()
+  val queueEpisodes by viewModel.queueEpisodes.collectAsStateWithLifecycle()
+  val queueIndex by viewModel.queueIndex.collectAsStateWithLifecycle()
+  val nextEpisodeCountdown by viewModel.nextEpisodeCountdown.collectAsStateWithLifecycle()
   val prefillRoom by viewModel.prefillRoom.collectAsStateWithLifecycle()
   val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
   val isBuffering by viewModel.isBuffering.collectAsStateWithLifecycle()
   val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
+  val inPipMode by viewModel.inPipMode.collectAsStateWithLifecycle()
   val cinemaFocusMode by viewModel.cinemaFocusMode.collectAsStateWithLifecycle()
   val isLandscape by viewModel.isLandscape.collectAsStateWithLifecycle()
   val resizeOption by viewModel.resizeOption.collectAsStateWithLifecycle()
-  val subtitleConfig by viewModel.subtitleConfig.collectAsStateWithLifecycle()
+  val subtitleStyle by viewModel.subtitleStyle.collectAsStateWithLifecycle()
   val audioTracks by viewModel.audioTracks.collectAsStateWithLifecycle()
   val subtitleTracks by viewModel.subtitleTracks.collectAsStateWithLifecycle()
+  val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
   val syncMetrics by viewModel.syncMetrics.collectAsStateWithLifecycle()
   val durationCheck by viewModel.durationCheck.collectAsStateWithLifecycle()
   val partnerName by viewModel.partnerName.collectAsStateWithLifecycle()
   val partnerStatusPill by viewModel.partnerStatusPill.collectAsStateWithLifecycle()
+  val incomingVoiceLabel by viewModel.incomingVoiceLabel.collectAsStateWithLifecycle()
+  val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
+  val recordingElapsedSec by viewModel.recordingElapsedSec.collectAsStateWithLifecycle()
   val selfReady by viewModel.selfReady.collectAsStateWithLifecycle()
   val partnerReady by viewModel.partnerReady.collectAsStateWithLifecycle()
   val countdownNumber by viewModel.countdownNumber.collectAsStateWithLifecycle()
@@ -82,20 +113,93 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val ytPosMs by viewModel.ytPositionMs.collectAsStateWithLifecycle()
   val ytDurMs by viewModel.ytDurationMs.collectAsStateWithLifecycle()
 
+  // V3 Cinema Soul state
+  val moodTheme by viewModel.moodTheme.collectAsStateWithLifecycle()
+  val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
+  val memories by viewModel.memories.collectAsStateWithLifecycle()
+  val scrapbookStats = remember(memories) { WatchMemoryScrapbook.computeStats(memories) }
+  val pointerModeEnabled by viewModel.pointerModeEnabled.collectAsStateWithLifecycle()
+  val pointerRipples by viewModel.pointerRipples.collectAsStateWithLifecycle()
+  val intermissionState by viewModel.intermissionState.collectAsStateWithLifecycle()
+  val activePoll by viewModel.activePoll.collectAsStateWithLifecycle()
+  val partnerPresence by viewModel.partnerPresence.collectAsStateWithLifecycle()
+  val nudgeCooldownSec by viewModel.nudgeCooldownSec.collectAsStateWithLifecycle()
+  val secondarySubCues by viewModel.secondarySubCues.collectAsStateWithLifecycle()
+  val secondarySubName by viewModel.secondarySubName.collectAsStateWithLifecycle()
+  val secondarySubEnabled by viewModel.secondarySubEnabled.collectAsStateWithLifecycle()
+  val secondarySubSizeSp by viewModel.secondarySubSizeSp.collectAsStateWithLifecycle()
+  val secondarySubColor by viewModel.secondarySubColor.collectAsStateWithLifecycle()
+  val sessionReactionsCount by viewModel.sessionReactionsCount.collectAsStateWithLifecycle()
+  val partnerRating by viewModel.partnerRating.collectAsStateWithLifecycle()
+  val partnerMood by viewModel.partnerMood.collectAsStateWithLifecycle()
+  val partnerRatingNote by viewModel.partnerRatingNote.collectAsStateWithLifecycle()
+
+  // V4 Master Polish state
+  val turboLiteMode by viewModel.turboLiteMode.collectAsStateWithLifecycle()
+  val turboLiteEnabled by viewModel.turboLiteEnabled.collectAsStateWithLifecycle()
+  val cacheSizeLabel by viewModel.cacheSizeLabel.collectAsStateWithLifecycle()
+  val customQuickReplies by viewModel.customQuickReplies.collectAsStateWithLifecycle()
+  val portraitTheaterMode by viewModel.portraitTheaterMode.collectAsStateWithLifecycle()
+  val clarityRewindState by viewModel.clarityRewindState.collectAsStateWithLifecycle()
+  val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
+
+  val hasAudioPermission = ContextCompat.checkSelfPermission(
+    context,
+    Manifest.permission.RECORD_AUDIO,
+  ) == PackageManager.PERMISSION_GRANTED
+
   var lastHomeBackMs by remember { mutableLongStateOf(0L) }
 
-  // Zero-permission SAF pickers (Google Play policy compliant!)
+  // Lazy RECORD_AUDIO runtime permission launcher (ONLY triggered when user taps mic!)
+  val micPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (!granted) {
+      Toast.makeText(context, "Microphone permission needed for Hold-to-Talk voice notes", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  // Zero-permission SAF pickers
   val moviePickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri: Uri? ->
     if (uri != null) {
       runCatching {
-        context.contentResolver.takePersistableUriPermission(
-          uri,
-          Intent.FLAG_GRANT_READ_URI_PERMISSION,
-        )
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
       viewModel.setPickedMovie(uri.toString(), queryDisplayName(context, uri))
+    }
+  }
+
+  val multiEpisodeLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenMultipleDocuments(),
+  ) { uris: List<Uri> ->
+    if (uris.isNotEmpty()) {
+      val items = uris.map { uri ->
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        EpisodeItem(uri = uri.toString(), title = queryDisplayName(context, uri))
+      }
+      viewModel.setPickedQueue(items, startPlayingIfActive = activeSession != null)
+      Toast.makeText(context, "Queued ${items.size} episodes (sorted)", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  val seasonFolderLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { treeUri: Uri? ->
+    if (treeUri != null) {
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      val items = queryVideosInFolder(context, treeUri)
+      if (items.isNotEmpty()) {
+        viewModel.setPickedQueue(items, startPlayingIfActive = activeSession != null)
+        Toast.makeText(context, "Loaded ${items.size} episodes from folder", Toast.LENGTH_SHORT).show()
+      } else {
+        Toast.makeText(context, "No video files found in folder", Toast.LENGTH_SHORT).show()
+      }
     }
   }
 
@@ -104,16 +208,23 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   ) { uri: Uri? ->
     if (uri != null) {
       runCatching {
-        context.contentResolver.takePersistableUriPermission(
-          uri,
-          Intent.FLAG_GRANT_READ_URI_PERMISSION,
-        )
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
       viewModel.setExternalSubtitle(uri.toString(), queryDisplayName(context, uri))
     }
   }
 
-  // Keep orientation synced with Fullscreen toggle
+  val dualSubtitlePickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri: Uri? ->
+    if (uri != null) {
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      viewModel.loadSecondarySubtitle(uri.toString(), queryDisplayName(context, uri))
+    }
+  }
+
   LaunchedEffect(isLandscape) {
     activity?.requestedOrientation = if (isLandscape) {
       ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -122,7 +233,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
     }
   }
 
-  // Complete Back Gesture Hierarchy via BackNavigationLogic
   BackHandler(enabled = true) {
     val nonLeaveOverlayOpen = dialogs.showCreateRoom ||
       dialogs.showJoinRoom ||
@@ -132,7 +242,17 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
       dialogs.showOffsetSheet ||
       dialogs.showAudioSheet ||
       dialogs.showSubtitleSheet ||
-      dialogs.showChatDrawer
+      dialogs.showAudioEnhancerSheet ||
+      dialogs.showBookmarksSheet ||
+      dialogs.showQueueSheet ||
+      dialogs.showSyncRadar ||
+      dialogs.showChatDrawer ||
+      dialogs.showIntermissionPicker ||
+      dialogs.showRatingSheet ||
+      dialogs.showInviteQrSheet ||
+      dialogs.showScrapbookSheet ||
+      dialogs.showPollCreator ||
+      dialogs.showSleepTimerSheet
 
     when (
       val action = BackNavigationLogic.resolveBack(
@@ -156,15 +276,21 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
     }
   }
 
+  CineSyncTheme(moodTheme = moodTheme) {
   Box(modifier = Modifier.fillMaxSize()) {
     val session = activeSession
     if (session == null) {
       HomeScreen(
         displayName = displayName,
         recentRooms = recentRooms,
+        watchHistory = watchHistory,
+        scrapbookStats = scrapbookStats,
+        onOpenScrapbook = viewModel::openScrapbookSheet,
         onCreateRoomClick = viewModel::openCreateRoom,
         onJoinRoomClick = { viewModel.openJoinRoom(null) },
         onSoloWatchClick = viewModel::openSoloSetup,
+        onResumeHistory = viewModel::resumeFromHistory,
+        onDeleteHistory = viewModel::removeWatchHistory,
         onRejoinRoom = { viewModel.openJoinRoom(it) },
         onDeleteRecent = viewModel::removeRecentRoom,
         onSettingsClick = viewModel::openSettings,
@@ -178,13 +304,22 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         isPlaying = isPlaying,
         isBuffering = isBuffering,
         isLocked = isLocked,
+        inPipMode = inPipMode,
         cinemaFocusMode = cinemaFocusMode,
         isLandscape = isLandscape,
         resizeOption = resizeOption,
-        subtitleConfig = subtitleConfig,
+        subtitleStyle = subtitleStyle,
+        eyeCareDimFraction = eyeCareDim,
+        skipIntroSeconds = skipIntroSeconds,
+        nextEpisodeTitle = queueEpisodes.getOrNull(queueIndex + 1)?.title.orEmpty(),
+        nextEpisodeCountdown = nextEpisodeCountdown,
         syncMetrics = syncMetrics,
         partnerName = partnerName,
         partnerStatusPill = partnerStatusPill,
+        incomingVoiceLabel = incomingVoiceLabel,
+        isRecordingVoice = isRecordingVoice,
+        recordingElapsedSec = recordingElapsedSec,
+        muteVoiceNotes = muteVoiceNotes,
         selfReady = selfReady,
         partnerReady = partnerReady,
         countdownNumber = countdownNumber,
@@ -201,6 +336,9 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         onPlayPauseClick = viewModel::togglePlayPause,
         onSeekTo = viewModel::seekTo,
         onSeekDelta = viewModel::seekDelta,
+        onSkipIntro = viewModel::skipIntroTogether,
+        onPlayNextEpisodeNow = viewModel::playNextEpisodeTogether,
+        onCancelNextEpisode = { viewModel.cancelNextEpisodeCountdown(true) },
         onToggleReady = viewModel::toggleReady,
         onTogglePolicy = viewModel::toggleControlPolicy,
         onToggleLock = viewModel::toggleLock,
@@ -215,15 +353,68 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
           }
           context.startActivity(Intent.createChooser(shareIntent, "Share CineSync Room Invite"))
         },
+        onOpenSyncRadar = viewModel::openSyncRadar,
         onOpenOffsetSheet = viewModel::openOffsetSheet,
         onOpenAudioSheet = viewModel::openAudioSheet,
         onOpenSubtitleSheet = viewModel::openSubtitleSheet,
+        onOpenAudioEnhancerSheet = viewModel::openAudioEnhancerSheet,
+        onOpenBookmarksSheet = viewModel::openBookmarksSheet,
+        onOpenQueueSheet = viewModel::openQueueSheet,
+        onStartVoiceHold = {
+          val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+          ) == PackageManager.PERMISSION_GRANTED
+          if (granted) {
+            viewModel.startVoiceRecording()
+          } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+          }
+        },
+        onStopVoiceSend = viewModel::stopVoiceRecordingAndSend,
+        onCancelVoice = viewModel::cancelVoiceRecording,
+        onToggleMuteVoiceNotes = { viewModel.setMuteVoiceNotes(!muteVoiceNotes) },
         onToggleChat = viewModel::toggleChatDrawer,
         onSendChat = viewModel::sendChatMessage,
         onSendReaction = viewModel::sendReaction,
+        onCreatePoll = viewModel::createPoll,
+        onTypingChanged = viewModel::setTypingPresence,
         onYtReady = viewModel::onYouTubeReady,
         onYtStateChanged = viewModel::onYouTubeStateChanged,
         onYtError = viewModel::onYouTubeError,
+        pointerModeEnabled = pointerModeEnabled,
+        pointerRipples = pointerRipples,
+        intermissionState = intermissionState,
+        activePoll = activePoll,
+        partnerPresence = partnerPresence,
+        nudgeCooldownSec = nudgeCooldownSec,
+        secondarySubCues = secondarySubCues,
+        secondarySubEnabled = secondarySubEnabled,
+        secondarySubSizeSp = secondarySubSizeSp,
+        secondarySubColor = secondarySubColor,
+        onTogglePointerMode = viewModel::togglePointerMode,
+        onPointerTap = viewModel::sendPointer,
+        onOpenIntermissionPicker = viewModel::openIntermissionPicker,
+        onMarkIntermissionReady = viewModel::markIntermissionReady,
+        onResumeIntermissionNow = viewModel::resumeFromIntermissionNow,
+        onVotePoll = viewModel::votePoll,
+        onDismissPoll = viewModel::dismissPoll,
+        onSendNudge = viewModel::sendNudge,
+        onOpenRatingSheet = viewModel::openRatingSheet,
+        onOpenInviteQrSheet = viewModel::openInviteQrSheet,
+        turboLiteEnabled = turboLiteEnabled,
+        portraitTheaterMode = portraitTheaterMode,
+        clarityRewindState = clarityRewindState,
+        sleepTimerState = sleepTimerState,
+        customQuickReplies = customQuickReplies,
+        hasAudioPermission = hasAudioPermission,
+        onRequestAudioPermission = {
+          micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        },
+        onTogglePortraitTheater = viewModel::togglePortraitTheaterMode,
+        onTriggerClarityRewind = viewModel::triggerSmartClarityRewind,
+        onOpenSleepTimer = viewModel::openSleepTimerSheet,
+        onSendSpoilerChat = { text, sp -> viewModel.sendChatMessage(text, isSpoiler = sp) },
       )
     }
 
@@ -235,7 +426,13 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
       dialogs.showUpdater ||
       dialogs.showOffsetSheet ||
       dialogs.showAudioSheet ||
-      dialogs.showSubtitleSheet
+      dialogs.showSubtitleSheet ||
+      dialogs.showAudioEnhancerSheet ||
+      dialogs.showBookmarksSheet ||
+      dialogs.showQueueSheet ||
+      dialogs.showSyncRadar ||
+      dialogs.showScrapbookSheet ||
+      dialogs.showSleepTimerSheet
 
     if (showScrim) {
       Box(
@@ -263,9 +460,9 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               isSolo = false,
               pickedMovieTitle = pickedMovieTitle,
               pickedMovieUri = pickedMovieUri,
-              onPickLocalMovie = {
-                moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream"))
-              },
+              onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
+              onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
+              onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
               onConfirm = { code, pin, mode, ref, title, transport, lanIp, policy ->
                 viewModel.startRoom(code, pin, true, false, mode, ref, title, transport, lanIp, policy)
               },
@@ -280,9 +477,9 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               initialCode = prefillRoom?.roomCode.orEmpty(),
               initialPin = prefillRoom?.roomPin.orEmpty(),
               initialLanIp = prefillRoom?.lanHostIp.orEmpty(),
-              onPickLocalMovie = {
-                moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream"))
-              },
+              onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
+              onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
+              onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
               onConfirm = { code, pin, mode, ref, title, transport, lanIp, policy ->
                 viewModel.startRoom(code, pin, false, false, mode, ref, title, transport, lanIp, policy)
               },
@@ -294,9 +491,9 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               isSolo = true,
               pickedMovieTitle = pickedMovieTitle,
               pickedMovieUri = pickedMovieUri,
-              onPickLocalMovie = {
-                moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream"))
-              },
+              onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
+              onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
+              onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
               onConfirm = { code, pin, mode, ref, title, transport, lanIp, policy ->
                 viewModel.startRoom(code, pin, true, true, mode, ref, title, transport, lanIp, policy)
               },
@@ -306,7 +503,23 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               currentName = displayName,
               currentBroker = customBroker,
               currentRepo = repoOverride,
+              currentAutoPip = autoPip,
+              currentMoodTheme = moodTheme,
+              currentHapticsEnabled = hapticsEnabled,
+              currentTurboLiteMode = turboLiteMode,
+              turboLiteActive = turboLiteEnabled,
+              deviceRamLabel = viewModel.deviceRamLabel,
+              cacheSizeLabel = cacheSizeLabel,
+              customQuickReplies = customQuickReplies,
               onSave = viewModel::saveSettings,
+              onSelectMoodTheme = viewModel::setMoodTheme,
+              onToggleHaptics = viewModel::setHapticsEnabled,
+              onSelectTurboLiteMode = viewModel::setTurboLiteMode,
+              onCleanCache = viewModel::cleanCacheNow,
+              onAddQuickReply = viewModel::addQuickReply,
+              onUpdateQuickReply = viewModel::updateQuickReply,
+              onRemoveQuickReply = viewModel::removeQuickReply,
+              onResetQuickReplies = viewModel::resetQuickReplies,
               onOpenUpdater = viewModel::openUpdater,
               onDismiss = viewModel::closeAllOverlays,
             )
@@ -334,21 +547,115 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               onSelectTrack = viewModel::selectAudioTrack,
               onDismiss = viewModel::closeAllOverlays,
             )
-            dialogs.showSubtitleSheet -> SubtitleSheet(
+            dialogs.showSubtitleSheet -> SubtitleStudioSheet(
               tracks = subtitleTracks,
-              config = subtitleConfig,
-              onToggleEnabled = viewModel::setSubtitlesEnabled,
+              style = subtitleStyle,
+              secondarySubName = secondarySubName,
+              secondarySubEnabled = secondarySubEnabled,
+              secondarySubSizeSp = secondarySubSizeSp,
+              secondarySubColor = secondarySubColor,
+              onStyleChange = viewModel::updateSubtitleStyle,
               onSelectTrack = viewModel::selectSubtitleTrack,
-              onPickExternalFile = {
-                subtitlePickerLauncher.launch(arrayOf("*/*"))
-              },
-              onSizeChange = viewModel::setSubtitleSize,
-              onDelayChange = viewModel::setSubtitleDelay,
+              onPickExternalFile = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
+              onPickSecondarySubtitle = { dualSubtitlePickerLauncher.launch(arrayOf("*/*")) },
+              onToggleSecondarySubtitle = viewModel::setSecondarySubEnabled,
+              onSecondarySubSizeChange = viewModel::setSecondarySubSizeSp,
+              onSecondarySubColorChange = viewModel::setSecondarySubColor,
+              onClearSecondarySubtitle = viewModel::clearSecondarySubtitle,
+              onDismiss = viewModel::closeAllOverlays,
+            )
+            dialogs.showAudioEnhancerSheet -> AudioEnhancerAndEyeCareSheet(
+              selectedPreset = audioPreset,
+              eyeCareDimFraction = eyeCareDim,
+              skipIntroSeconds = skipIntroSeconds,
+              muteVoiceNotes = muteVoiceNotes,
+              onSelectPreset = viewModel::selectAudioPreset,
+              onEyeCareDimChange = viewModel::setEyeCareDim,
+              onSkipIntroPresetChange = viewModel::setSkipIntroPreset,
+              onToggleMuteVoiceNotes = viewModel::setMuteVoiceNotes,
+              onDismiss = viewModel::closeAllOverlays,
+            )
+            dialogs.showBookmarksSheet -> SceneBookmarksSheet(
+              bookmarks = bookmarks,
+              currentPositionMs = viewModel.currentPositionForUi(),
+              onAddBookmark = viewModel::addBookmarkAtCurrentScene,
+              onJumpToBookmark = viewModel::jumpToBookmark,
+              onDeleteBookmark = viewModel::deleteBookmark,
+              onDismiss = viewModel::closeAllOverlays,
+            )
+            dialogs.showQueueSheet -> SeriesQueueSheet(
+              episodes = queueEpisodes,
+              currentIndex = queueIndex,
+              onSelectEpisode = { viewModel.loadQueueEpisode(it, true) },
+              onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
+              onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
+              onDismiss = viewModel::closeAllOverlays,
+            )
+            dialogs.showSyncRadar -> SyncRadarDialog(
+              connectionState = connectionState,
+              metrics = syncMetrics,
+              onForceResync = viewModel::forceResyncNow,
+              onDismiss = viewModel::closeAllOverlays,
+            )
+            dialogs.showScrapbookSheet -> ScrapbookDialog(
+              stats = scrapbookStats,
+              memories = memories,
+              onShareMemory = viewModel::shareSavedMemory,
+              onDeleteMemory = viewModel::deleteMemory,
+              onDismiss = viewModel::closeAllOverlays,
+            )
+            dialogs.showSleepTimerSheet -> SleepTimerSheet(
+              state = sleepTimerState,
+              onSelectMode = viewModel::setSleepTimer,
               onDismiss = viewModel::closeAllOverlays,
             )
           }
         }
       }
+    }
+
+    // V3 Standalone Dialogs
+    if (dialogs.showInviteQrSheet && activeSession != null) {
+      val s = activeSession!!
+      InviteQrDialog(
+        roomCode = s.roomCode,
+        roomPin = s.roomPin,
+        deepLink = viewModel.buildCurrentRoomDeepLink(),
+        onCopyInvite = {
+          val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+          cm?.setPrimaryClip(android.content.ClipData.newPlainText("CineSync Invite", viewModel.buildShareInvite()))
+          Toast.makeText(context, "Invite copied!", Toast.LENGTH_SHORT).show()
+        },
+        onShareInvite = {
+          val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, viewModel.buildShareInvite())
+          }
+          context.startActivity(Intent.createChooser(shareIntent, "Share CineSync Room Invite"))
+        },
+        onDismiss = viewModel::closeAllOverlays,
+      )
+    }
+
+    if (dialogs.showIntermissionPicker) {
+      IntermissionPickerSheet(
+        onStartMinutes = { viewModel.startIntermission(it, emitToPartner = true) },
+        onDismiss = viewModel::closeAllOverlays,
+      )
+    }
+
+    if (dialogs.showRatingSheet) {
+      RatingMemorySheet(
+        movieTitle = activeSession?.mediaTitle.orEmpty(),
+        partnerRating = partnerRating,
+        partnerMood = partnerMood,
+        partnerNote = partnerRatingNote,
+        reactionsCount = sessionReactionsCount,
+        onSaveToScrapbook = viewModel::saveAndSyncRatingMemory,
+        onSavePngToGallery = viewModel::exportMemoryPngToGallery,
+        onShareMemoryCard = viewModel::shareMemoryCardImage,
+        onDismiss = viewModel::closeAllOverlays,
+      )
     }
 
     if (dialogs.showLeaveConfirm) {
@@ -372,6 +679,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
       )
     }
   }
+  }
 }
 
 private fun queryDisplayName(context: android.content.Context, uri: Uri): String {
@@ -385,5 +693,32 @@ private fun queryDisplayName(context: android.content.Context, uri: Uri): String
     uri.lastPathSegment?.substringAfterLast('/') ?: "Movie"
   } catch (_: Throwable) {
     "Movie"
+  }
+}
+
+private fun queryVideosInFolder(context: android.content.Context, treeUri: Uri): List<EpisodeItem> {
+  return try {
+    val docId = DocumentsContract.getTreeDocumentId(treeUri)
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+    val projection = arrayOf(
+      DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+      DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+      DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    val list = ArrayList<EpisodeItem>()
+    context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+      while (cursor.moveToNext()) {
+        val id = cursor.getString(0) ?: continue
+        val name = cursor.getString(1) ?: continue
+        val mime = cursor.getString(2).orEmpty()
+        if (mime.startsWith("video/") || SeriesQueueEngine.isSupportedVideoName(name)) {
+          val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+          list.add(EpisodeItem(uri = fileUri.toString(), title = name))
+        }
+      }
+    }
+    SeriesQueueEngine.sortNaturally(list)
+  } catch (_: Throwable) {
+    emptyList()
   }
 }
