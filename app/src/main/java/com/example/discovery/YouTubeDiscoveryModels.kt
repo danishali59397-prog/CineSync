@@ -20,6 +20,129 @@ data class YouTubeVideoItem(
   }
 }
 
+/**
+ * Pure-JVM song/video title normalizer and strict anti-duplicate filter for the "For You" tab.
+ * Rejects the currently playing song, lyrics/slowed/re-upload duplicates, and short/spam clips.
+ */
+object SongTitleDeduplicator {
+  private val BRACKET_CONTENT_REGEX = Regex("""\([^)]*\)|\[[^\]]*]|\{[^}]*}""")
+  private val SPLIT_DELIM_REGEX = Regex("""[|\-–—:]""")
+  private val NON_ALNUM_REGEX = Regex("""[^a-z0-9\s]+""")
+  private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+  private val NOISE_WORDS = setOf(
+    "official", "video", "full", "hd", "4k", "lyrics", "lyrical", "audio",
+    "song", "songs", "status", "whatsapp", "slowed", "reverb", "lofi", "8d",
+    "remix", "cover", "dj", "karaoke", "ringtone", "unplugged", "live", "shorts",
+    "ft", "feat", "featuring", "by", "the", "a", "an", "new", "latest", "hq",
+    "music", "mv", "ost", "version", "extended", "bass", "boosted",
+  )
+
+  private val SPAM_PHRASES = listOf(
+    "whatsapp status",
+    "ringtone",
+    "#shorts",
+    "shorts",
+    "status video",
+  )
+
+  /**
+   * Lowercases text, strips everything inside `(...)` / `[...]`, removes noise words,
+   * splits on `|` / `-` / `:`, and returns the normalized core title string.
+   */
+  fun normalizeSongTitle(title: String): String {
+    if (title.isBlank()) return ""
+    val stripped = BRACKET_CONTENT_REGEX.replace(title.lowercase(), " ")
+    val segments = SPLIT_DELIM_REGEX.split(stripped)
+      .map { cleanSegment(it) }
+      .filter { it.isNotEmpty() }
+    val core = segments.firstOrNull() ?: cleanSegment(stripped)
+    return core.trim()
+  }
+
+  private fun cleanSegment(segment: String): String {
+    val alphaNum = NON_ALNUM_REGEX.replace(segment, " ")
+    val words = MULTI_SPACE_REGEX.split(alphaNum.trim())
+      .filter { it.isNotEmpty() && it !in NOISE_WORDS }
+    return words.joinToString(" ")
+  }
+
+  fun coreTokens(title: String): Set<String> {
+    val norm = normalizeSongTitle(title)
+    if (norm.isEmpty()) return emptySet()
+    return norm.split(' ').filter { it.length >= 2 }.toSet()
+  }
+
+  /** Parses durations like "4:12", "1:02:05", "LIVE" (returns null for LIVE/unknown). */
+  fun parseDurationSeconds(duration: String): Int? {
+    val clean = duration.trim()
+    if (clean.isEmpty() || clean.equals("LIVE", ignoreCase = true)) return null
+    val parts = clean.split(':').mapNotNull { it.trim().toIntOrNull() }
+    return when (parts.size) {
+      2 -> parts[0] * 60 + parts[1]
+      3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+      else -> null
+    }
+  }
+
+  fun isSpamClip(item: YouTubeVideoItem): Boolean {
+    val lowerTitle = item.title.lowercase()
+    if (SPAM_PHRASES.any { lowerTitle.contains(it) }) return true
+    val durSec = parseDurationSeconds(item.duration)
+    if (durSec != null && durSec in 1 until 45) return true
+    return false
+  }
+
+  /** Returns true when two titles represent the same core song (>= 60% token overlap or exact match). */
+  fun isSameSong(titleA: String, titleB: String): Boolean {
+    val normA = normalizeSongTitle(titleA)
+    val normB = normalizeSongTitle(titleB)
+    if (normA.isEmpty() || normB.isEmpty()) return false
+    if (normA == normB) return true
+    val tokensA = normA.split(' ').filter { it.length >= 2 }.toSet()
+    val tokensB = normB.split(' ').filter { it.length >= 2 }.toSet()
+    if (tokensA.isEmpty() || tokensB.isEmpty()) return false
+    val overlap = tokensA.intersect(tokensB).size
+    val minSize = minOf(tokensA.size, tokensB.size)
+    return minSize > 0 && (overlap.toDouble() / minSize.toDouble()) >= 0.60
+  }
+
+  /**
+   * Filters a batch of candidates for the "For You" tab:
+   * - Excludes [currentVideoId] and [seenVideoIds]
+   * - Excludes spam/status clips and videos shorter than 45s
+   * - Excludes songs matching [currentTitle] or any title in [seenNormalizedTitles]
+   * Updates [seenVideoIds] and [seenNormalizedTitles] in place for accepted items.
+   */
+  fun filterCandidates(
+    candidates: List<YouTubeVideoItem>,
+    currentVideoId: String,
+    currentTitle: String,
+    seenVideoIds: MutableSet<String>,
+    seenNormalizedTitles: MutableSet<String>,
+  ): List<YouTubeVideoItem> {
+    val currentNorm = normalizeSongTitle(currentTitle)
+    val accepted = ArrayList<YouTubeVideoItem>(candidates.size)
+    for (item in candidates) {
+      if (item.videoId.isBlank()) continue
+      if (item.videoId == currentVideoId) continue
+      if (item.videoId in seenVideoIds) continue
+      if (isSpamClip(item)) continue
+
+      val norm = normalizeSongTitle(item.title)
+      if (norm.isEmpty()) continue
+      if (currentNorm.isNotEmpty() && isSameSong(item.title, currentTitle)) continue
+      if (norm in seenNormalizedTitles) continue
+      if (seenNormalizedTitles.any { isSameSong(item.title, it) }) continue
+
+      seenVideoIds.add(item.videoId)
+      seenNormalizedTitles.add(norm)
+      accepted.add(item)
+    }
+    return accepted
+  }
+}
+
 @Immutable
 data class SharedQueueItem(
   val id: String,

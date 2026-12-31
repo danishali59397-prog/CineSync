@@ -119,4 +119,46 @@ class YouTubeDiscoveryUnitTest {
     val afterRemove = SharedQueueReducer.removeItem(remaining, "q2")
     assertTrue(afterRemove.isEmpty())
   }
+
+  @Test
+  fun normalizeSongTitle_stripsBracketsNoiseAndSeparators() {
+    assertEquals(
+      "kesariya",
+      com.example.discovery.SongTitleDeduplicator.normalizeSongTitle(
+        "Kesariya (Official Video) [4K HD] | Brahmastra - Arijit Singh",
+      ),
+    )
+    assertEquals(
+      "tum hi ho",
+      com.example.discovery.SongTitleDeduplicator.normalizeSongTitle(
+        "Tum Hi Ho - Slowed + Reverb | Lyrics Video",
+      ),
+    )
+  }
+
+  @Test
+  fun filterCandidates_rejectsDuplicatesCurrentSongAndSpamClips() {
+    val currentId = "cur12345678"
+    val currentTitle = "Kesariya (Official Video) | Arijit Singh"
+    val candidates = listOf(
+      com.example.discovery.YouTubeVideoItem(videoId = currentId, title = currentTitle, duration = "4:28"),
+      com.example.discovery.YouTubeVideoItem(videoId = "dup11111111", title = "Kesariya Lyrics [Slowed + Reverb]", duration = "4:45"),
+      com.example.discovery.YouTubeVideoItem(videoId = "dup22222222", title = "Kesariya Full Audio HD - Reupload", duration = "4:30"),
+      com.example.discovery.YouTubeVideoItem(videoId = "sp111111111", title = "Best Romantic WhatsApp Status", duration = "0:30"),
+      com.example.discovery.YouTubeVideoItem(videoId = "sp222222222", title = "Short Clip", duration = "0:25"),
+      com.example.discovery.YouTubeVideoItem(videoId = "ok111111111", title = "Apna Bana Le (Official Video) | Bhediya", duration = "4:21"),
+      com.example.discovery.YouTubeVideoItem(videoId = "ok222222222", title = "Apna Bana Le - Lyrics Video", duration = "4:20"),
+      com.example.discovery.YouTubeVideoItem(videoId = "ok333333333", title = "Raataan Lambiyan (Full Video)", duration = "3:50"),
+    )
+    val seenIds = LinkedHashSet<String>()
+    val seenTitles = LinkedHashSet<String>()
+    val filtered = com.example.discovery.SongTitleDeduplicator.filterCandidates(
+      candidates = candidates,
+      currentVideoId = currentId,
+      currentTitle = currentTitle,
+      seenVideoIds = seenIds,
+      seenNormalizedTitles = seenTitles,
+    )
+    assertEquals(listOf("ok111111111", "ok333333333"), filtered.map { it.videoId })
+  }
 }

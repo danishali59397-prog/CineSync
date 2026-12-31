@@ -2,6 +2,9 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -58,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -245,10 +250,20 @@ private fun DiscoveryPanelContent(
 
   var videoItems by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
   var isLoading by remember { mutableStateOf(false) }
+  var isLoadingMore by remember { mutableStateOf(false) }
+  var loadMoreFailed by remember { mutableStateOf(false) }
   var errorText by remember { mutableStateOf<String?>(null) }
+
+  var forYouPageIndex by remember { mutableIntStateOf(0) }
+  val seenForYouIds = remember(currentVideoId) { LinkedHashSet<String>() }
+  val seenForYouTitles = remember(currentVideoId) { LinkedHashSet<String>() }
+  val listState = rememberLazyListState()
+  val refreshRotation = remember { Animatable(0f) }
 
   var searchJob by remember { mutableStateOf<Job?>(null) }
   var autocompleteJob by remember { mutableStateOf<Job?>(null) }
+
+  val maxForYouItems = 60
 
   fun runSearch(rawQuery: String) {
     val q = rawQuery.trim()
@@ -264,6 +279,8 @@ private fun DiscoveryPanelContent(
     activeTab = 0
     activeSearchQuery = q
     isLoading = true
+    isLoadingMore = false
+    loadMoreFailed = false
     errorText = null
     searchJob = scope.launch {
       val result = YouTubeDiscoveryService.searchVideos(q)
@@ -277,21 +294,81 @@ private fun DiscoveryPanelContent(
     }
   }
 
-  fun loadRelated() {
+  fun loadForYouBatch(resetList: Boolean, advancePage: Boolean) {
+    if (activeSearchQuery.isNotBlank()) return
+    if (!resetList && (isLoading || isLoadingMore || videoItems.size >= maxForYouItems)) return
     searchJob?.cancel()
-    isLoading = true
-    errorText = null
+    if (resetList) {
+      isLoading = true
+      isLoadingMore = false
+      loadMoreFailed = false
+      errorText = null
+    } else {
+      isLoadingMore = true
+      loadMoreFailed = false
+    }
+    val targetPage = if (advancePage) forYouPageIndex + 1 else forYouPageIndex
+    forYouPageIndex = targetPage
     searchJob = scope.launch {
-      val result = YouTubeDiscoveryService.fetchRelatedVideos(
+      if (resetList) {
+        launch {
+          refreshRotation.snapTo(0f)
+          refreshRotation.animateTo(
+            targetValue = 360f,
+            animationSpec = tween(durationMillis = 520, easing = LinearEasing),
+          )
+        }
+      }
+      val result = YouTubeDiscoveryService.fetchVariedForYouBatch(
         videoId = currentVideoId,
-        fallbackTitle = currentVideoTitle,
+        currentTitle = currentVideoTitle,
+        pageIndex = targetPage,
+        maxItems = 20,
       )
       isLoading = false
-      result.onSuccess { list ->
-        videoItems = list
-        if (list.isEmpty()) errorText = "No suggestions available yet."
+      isLoadingMore = false
+      result.onSuccess { rawList ->
+        val filtered = com.example.discovery.SongTitleDeduplicator.filterCandidates(
+          candidates = rawList,
+          currentVideoId = currentVideoId,
+          currentTitle = currentVideoTitle,
+          seenVideoIds = seenForYouIds,
+          seenNormalizedTitles = seenForYouTitles,
+        )
+        if (resetList) {
+          videoItems = filtered.take(maxForYouItems)
+          if (videoItems.isEmpty()) {
+            // Try one automatic fallback query page when strict filter empties the first batch
+            val fallback = YouTubeDiscoveryService.fetchVariedForYouBatch(
+              videoId = currentVideoId,
+              currentTitle = currentVideoTitle,
+              pageIndex = targetPage + 1,
+              maxItems = 20,
+            ).getOrDefault(emptyList())
+            val fallbackFiltered = com.example.discovery.SongTitleDeduplicator.filterCandidates(
+              candidates = fallback,
+              currentVideoId = currentVideoId,
+              currentTitle = currentVideoTitle,
+              seenVideoIds = seenForYouIds,
+              seenNormalizedTitles = seenForYouTitles,
+            )
+            forYouPageIndex = targetPage + 1
+            videoItems = fallbackFiltered.take(maxForYouItems)
+          }
+          if (videoItems.isEmpty()) errorText = "No fresh suggestions right now. Tap ↻."
+        } else {
+          if (filtered.isNotEmpty()) {
+            videoItems = (videoItems + filtered).take(maxForYouItems)
+          } else {
+            loadMoreFailed = true
+          }
+        }
       }.onFailure {
-        errorText = "Could not load suggestions. Tap Retry."
+        if (resetList) {
+          errorText = "Could not load suggestions. Tap Retry."
+        } else {
+          loadMoreFailed = true
+        }
       }
     }
   }
@@ -307,7 +384,24 @@ private fun DiscoveryPanelContent(
   // Load related videos when opened or when current videoId changes (and search is empty)
   LaunchedEffect(currentVideoId, activeSearchQuery) {
     if (activeSearchQuery.isBlank()) {
-      loadRelated()
+      forYouPageIndex = 0
+      loadForYouBatch(resetList = true, advancePage = false)
+    }
+  }
+
+  // Auto-load next filtered batch when scrolling near the bottom of For You
+  LaunchedEffect(listState, activeTab, activeSearchQuery) {
+    snapshotFlow {
+      val info = listState.layoutInfo
+      val total = info.totalItemsCount
+      val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+      total > 0 && lastVisible >= total - 3
+    }.collect { nearBottom ->
+      if (nearBottom && activeTab == 0 && activeSearchQuery.isBlank() &&
+        !isLoading && !isLoadingMore && !loadMoreFailed && videoItems.size < maxForYouItems
+      ) {
+        loadForYouBatch(resetList = false, advancePage = true)
+      }
     }
   }
 
@@ -490,12 +584,13 @@ private fun DiscoveryPanelContent(
       Spacer(Modifier.height(4.dp))
     }
 
-    // Compact two-tab bar: For You | Up Next (N)
+    // Compact two-tab bar: For You | Up Next (N) + rotating Refresh (↻)
     Row(
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 10.dp, vertical = 2.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
       CompactTabChip(
         label = if (activeSearchQuery.isNotBlank()) "Results" else "For You",
@@ -507,6 +602,22 @@ private fun DiscoveryPanelContent(
         selected = activeTab == 1,
         onClick = { activeTab = 1 },
       )
+      Spacer(Modifier.weight(1f))
+      if (activeSearchQuery.isBlank() && activeTab == 0) {
+        IconButton(
+          onClick = { loadForYouBatch(resetList = true, advancePage = true) },
+          modifier = Modifier.size(28.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Refresh,
+            contentDescription = "Refresh For You",
+            tint = Color(0xFFA5B4FC),
+            modifier = Modifier
+              .size(18.dp)
+              .graphicsLayer { rotationZ = refreshRotation.value },
+          )
+        }
+      }
     }
 
     HorizontalDivider(color = RowDivider, thickness = 0.6.dp, modifier = Modifier.padding(top = 4.dp))
@@ -534,7 +645,8 @@ private fun DiscoveryPanelContent(
               color = SubtleCard,
               border = BorderStroke(0.8.dp, HandleBorder),
               modifier = Modifier.clickable {
-                if (activeSearchQuery.isNotBlank()) runSearch(activeSearchQuery) else loadRelated()
+                if (activeSearchQuery.isNotBlank()) runSearch(activeSearchQuery)
+                else loadForYouBatch(resetList = true, advancePage = true)
               },
             ) {
               Row(
@@ -550,6 +662,7 @@ private fun DiscoveryPanelContent(
         }
         else -> {
           LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 6.dp),
           ) {
@@ -562,6 +675,50 @@ private fun DiscoveryPanelContent(
                 onPlay = { onPlayVideo(item) },
                 onAdd = { onAddToQueue(item) },
               )
+            }
+            if (activeSearchQuery.isBlank() && videoItems.size < maxForYouItems) {
+              item(key = "for_you_footer") {
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  when {
+                    isLoadingMore -> {
+                      CircularProgressIndicator(
+                        color = CinemaIndigo,
+                        strokeWidth = 1.8.dp,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    }
+                    loadMoreFailed -> {
+                      Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SubtleCard,
+                        border = BorderStroke(0.7.dp, HandleBorder),
+                        modifier = Modifier.clickable {
+                          loadForYouBatch(resetList = false, advancePage = true)
+                        },
+                      ) {
+                        Row(
+                          modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                          Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp),
+                          )
+                          Spacer(Modifier.width(5.dp))
+                          Text("Load More", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }

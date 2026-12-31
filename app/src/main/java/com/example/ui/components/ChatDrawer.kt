@@ -757,18 +757,26 @@ internal fun ChatBubble(
     }
   }
 
+  val entryProgress = remember(msg.id) { Animatable(0f) }
+  LaunchedEffect(msg.id) {
+    entryProgress.animateTo(
+      targetValue = 1f,
+      animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+    )
+  }
+
   val bubbleShape = remember(msg.isMine) {
     RoundedCornerShape(
       topStart = 18.dp,
       topEnd = 18.dp,
-      bottomStart = if (msg.isMine) 18.dp else 5.dp,
-      bottomEnd = if (msg.isMine) 5.dp else 18.dp,
+      bottomStart = if (msg.isMine) 18.dp else 6.dp,
+      bottomEnd = if (msg.isMine) 6.dp else 18.dp,
     )
   }
   val partnerBg = if (isSpoiler && !revealed) {
     MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
   } else {
-    OledSurfaceElevated
+    Color(0xFF131A27)
   }
   val highlightOverlay by animateColorAsState(
     targetValue = if (isHighlighted) SyncCyan.copy(alpha = 0.28f) else Color.Transparent,
@@ -781,19 +789,19 @@ internal fun ChatBubble(
     } else {
       Brush.linearGradient(
         listOf(
-          IndigoAccent.copy(alpha = 0.36f),
+          IndigoAccent.copy(alpha = 0.38f),
           VioletAccent.copy(alpha = 0.28f),
         ),
       )
     }
   }
   val borderStroke = BorderStroke(
-    width = 0.8.dp,
+    width = if (msg.isMine) 0.8.dp else 0.6.dp,
     color = when {
       isHighlighted -> SyncCyan.copy(alpha = 0.9f)
       isSpoiler && !revealed -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
       msg.isMine -> IndigoAccent.copy(alpha = 0.45f)
-      else -> OledBorder
+      else -> Color.White.copy(alpha = 0.08f)
     },
   )
 
@@ -801,6 +809,10 @@ internal fun ChatBubble(
   Box(
     modifier = Modifier
       .fillMaxWidth()
+      .graphicsLayer {
+        alpha = entryProgress.value
+        translationY = (1f - entryProgress.value) * 10f
+      }
       .padding(bottom = if (groupedReactions.isNotEmpty()) 14.dp else 0.dp)
       .then(
         if (swipeEnabled) {

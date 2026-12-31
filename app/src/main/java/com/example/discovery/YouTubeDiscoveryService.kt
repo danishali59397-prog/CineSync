@@ -97,6 +97,42 @@ object YouTubeDiscoveryService {
     }
   }
 
+  /**
+   * Builds a rotating list of varied "For You" discovery queries based on the current video title.
+   */
+  fun buildVariedForYouQueries(currentTitle: String): List<String> {
+    val core = SongTitleDeduplicator.normalizeSongTitle(currentTitle)
+      .takeIf { it.length >= 3 && !currentTitle.startsWith("YouTube (") }
+    return buildList {
+      if (core != null) {
+        add("similar songs to $core")
+        add("$core hit songs")
+      }
+      add("latest Punjabi Hindi romantic songs")
+      add("trending full video songs")
+      add("Bollywood superhit movie scenes")
+      add("best acoustic nostalgic songs")
+    }
+  }
+
+  /**
+   * Fetches a fresh batch of candidate videos using rotating query index [pageIndex].
+   * For page 0 with a valid [videoId], prefers YouTube related results first.
+   */
+  suspend fun fetchVariedForYouBatch(
+    videoId: String,
+    currentTitle: String,
+    pageIndex: Int,
+    maxItems: Int = 20,
+  ): Result<List<YouTubeVideoItem>> {
+    if (pageIndex == 0 && videoId.isNotBlank()) {
+      return fetchRelatedVideos(videoId = videoId, fallbackTitle = currentTitle, maxItems = maxItems)
+    }
+    val queries = buildVariedForYouQueries(currentTitle)
+    val query = queries[pageIndex % queries.size]
+    return searchVideos(query = query, maxItems = maxItems)
+  }
+
   private fun executeGet(url: String): String? = runCatching { executeGetOrThrow(url) }.getOrNull()
 
   private fun executeGetOrThrow(url: String): String {
