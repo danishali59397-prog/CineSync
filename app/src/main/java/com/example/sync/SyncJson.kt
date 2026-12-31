@@ -37,6 +37,20 @@ object SyncJson {
     event.replyToMsgId?.takeIf { it.isNotBlank() }?.let { appendField("rid", it) }
     event.replyToSender?.takeIf { it.isNotBlank() }?.let { appendField("rs", it.take(40)) }
     event.replyToText?.takeIf { it.isNotBlank() }?.let { appendField("rt", it.take(MAX_REPLY_TEXT_LEN)) }
+    if (event.type == SyncEventType.CHAT_REACT) {
+      val emoji = event.reactionEmoji?.takeIf { it.isNotBlank() }
+      if (emoji != null) {
+        appendField("re", emoji.take(16))
+      } else {
+        append(",\"re\":null")
+      }
+    } else {
+      event.reactionEmoji?.takeIf { it.isNotBlank() }?.let { appendField("re", it.take(16)) }
+    }
+    if (event.type == SyncEventType.CHAT_TYPING || event.isTypingFlag) {
+      appendBool("ty", event.isTypingFlag)
+    }
+    event.sceneTimestampMs?.takeIf { it >= 0L }?.let { appendLong("sts", it) }
     append('}')
   }
 
@@ -73,6 +87,9 @@ object SyncJson {
       replyToMsgId = map.nullableString("rid"),
       replyToSender = map.nullableString("rs"),
       replyToText = map.nullableString("rt")?.take(MAX_REPLY_TEXT_LEN),
+      reactionEmoji = map.nullableString("re")?.take(16),
+      isTypingFlag = map.bool("ty"),
+      sceneTimestampMs = map.nullableLong("sts")?.takeIf { it >= 0L },
     )
   }
 
@@ -208,6 +225,13 @@ object SyncJson {
     is Double -> v.toLong()
     is String -> v.toLongOrNull() ?: 0L
     else -> 0L
+  }
+  private fun Map<String, Any?>.nullableLong(key: String): Long? = when (val v = this[key]) {
+    is Long -> v
+    is Int -> v.toLong()
+    is Double -> v.toLong()
+    is String -> v.toLongOrNull()
+    else -> null
   }
 
   const val MAX_REPLY_TEXT_LEN = 140

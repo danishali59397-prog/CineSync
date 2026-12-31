@@ -45,7 +45,9 @@ import com.example.data.WatchHistoryEntry
 import com.example.data.WatchMemoryScrapbook
 import com.example.model.ActiveDialogState
 import com.example.model.ChatMessage
+import com.example.model.ChatReactionReducer
 import com.example.model.ChatStateTracker
+import com.example.model.ChatTypingThrottler
 import com.example.model.ConnectionState
 import com.example.model.ControlPolicy
 import com.example.model.ReactionParticle
@@ -131,6 +133,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val queueEngine = SeriesQueueEngine()
 
   private val selfSenderId: String = UUID.randomUUID().toString().take(12)
+  val localSenderId: String get() = selfSenderId
   private val presenceTracker = PartnerPresenceTracker(selfSenderId)
 
   private val voiceEngine = VoiceNoteSyncEngine(
@@ -343,6 +346,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _unreadChatCount = MutableStateFlow(0)
   val unreadChatCount: StateFlow<Int> = _unreadChatCount.asStateFlow()
   private val chatStateTracker = ChatStateTracker()
+  private val chatTypingThrottler = ChatTypingThrottler()
+  private var typingPauseStopJob: Job? = null
+  private var partnerTypingExpiryJob: Job? = null
+  private val _partnerIsTyping = MutableStateFlow(false)
+  val partnerIsTyping: StateFlow<Boolean> = _partnerIsTyping.asStateFlow()
   private val playbackPacketGuard = com.example.sync.PlaybackPacketGuard(
     maxIds = 100,
     maxStaleMs = SmartSyncBrain.MAX_STALE_PLAYBACK_PACKET_MS,
@@ -1246,8 +1254,23 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   fun setTypingPresence(typing: Boolean) {
     if (_activeSession.value?.isSolo != false) return
-    val presence = if (typing) PartnerPresence.TYPING else PartnerPresence.WATCHING
-    emitEvent(SyncEventType.PRESENCE, text = presence.name)
+    val now = System.currentTimeMillis()
+    typingPauseStopJob?.cancel()
+    if (typing) {
+      if (chatTypingThrottler.shouldEmit(true, now)) {
+        emitEvent(SyncEventType.CHAT_TYPING, isTypingFlag = true, sentAtMs = now)
+      }
+      typingPauseStopJob = viewModelScope.launch {
+        delay(ChatTypingThrottler.PAUSE_STOP_MS)
+        if (chatTypingThrottler.shouldEmit(false, System.currentTimeMillis())) {
+          emitEvent(SyncEventType.CHAT_TYPING, isTypingFlag = false, sentAtMs = System.currentTimeMillis())
+        }
+      }
+    } else {
+      if (chatTypingThrottler.shouldEmit(false, now)) {
+        emitEvent(SyncEventType.CHAT_TYPING, isTypingFlag = false, sentAtMs = now)
+      }
+    }
   }
 
   fun sendNudge() {
@@ -1622,6 +1645,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _sleepTimerState.value = SleepTimerState()
     _activePoll.value = null
     _partnerPresence.value = PartnerPresence.WATCHING
+    chatTypingThrottler.reset()
+    typingPauseStopJob?.cancel()
+    partnerTypingExpiryJob?.cancel()
+    _partnerIsTyping.value = false
     _countdownNumber.value = null
     _nextEpisodeCountdown.value = null
     _partnerStatusPill.value = ""
@@ -1878,9 +1905,16 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   fun sendChatMessage(text: String, isSpoiler: Boolean = false) =
     sendChatReply(text = text, isSpoiler = isSpoiler, replyTo = null)
 
-  fun sendChatReply(text: String, isSpoiler: Boolean = false, replyTo: ChatMessage? = null) {
+  fun sendChatReply(
+    text: String,
+    isSpoiler: Boolean = false,
+    replyTo: ChatMessage? = null,
+    sceneTimestampMs: Long? = null,
+  ) {
     val rawTrimmed = text.trim().take(280)
     if (rawTrimmed.isEmpty()) return
+    // Immediately cancel typing indicator on send
+    setTypingPresence(false)
     val payload = SpoilerChatCodec.wrap(rawTrimmed, isSpoiler)
     val id = UUID.randomUUID().toString().take(8)
     val replyId = replyTo?.id?.takeIf { it.isNotBlank() }
@@ -1889,6 +1923,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       val clean = if (SpoilerChatCodec.isSpoiler(it.text)) "Spoiler message" else it.text
       clean.trim().take(com.example.sync.SyncJson.MAX_REPLY_TEXT_LEN)
     }
+    val safeSceneTs = sceneTimestampMs?.coerceAtLeast(0L)
     val msg = ChatMessage(
       id = id,
       senderId = selfSenderId,
@@ -1899,6 +1934,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       replyToMsgId = replyId,
       replyToSender = replySender,
       replyToText = replySnippet,
+      sceneTimestampMs = safeSceneTs,
     )
     appendChat(msg)
     recordHighlightSpark()
@@ -1909,6 +1945,43 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       replyToMsgId = replyId,
       replyToSender = replySender,
       replyToText = replySnippet,
+      sceneTimestampMs = safeSceneTs,
+    )
+  }
+
+  fun sendSceneBookmarkMessage() {
+    val posMs = currentPlaybackPositionMs().coerceAtLeast(0L)
+    sendChatReply(
+      text = "Check out this scene",
+      isSpoiler = false,
+      replyTo = null,
+      sceneTimestampMs = posMs,
+    )
+  }
+
+  fun jumpToSceneTimestamp(targetMs: Long) {
+    if (!canControlPlayback()) {
+      showTransientStatusPill("Host controls playback")
+      return
+    }
+    val safeMs = targetMs.coerceAtLeast(0L)
+    seekTo(safeMs)
+    showTransientStatusPill("Jumped to scene ⚡")
+  }
+
+  fun toggleChatReaction(msgId: String, emoji: String) {
+    if (msgId.isBlank() || emoji.isBlank()) return
+    val current = _chatMessages.value.firstOrNull { it.id == msgId } ?: return
+    val nextEmoji = ChatReactionReducer.toggleSelfReaction(current.reactions, selfSenderId, emoji)
+    _chatMessages.update { list ->
+      ChatReactionReducer.applyReaction(list, msgId, selfSenderId, nextEmoji)
+    }
+    CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
+    emitEvent(
+      SyncEventType.CHAT_REACT,
+      messageId = msgId,
+      sentAtMs = System.currentTimeMillis(),
+      reactionEmoji = nextEmoji,
     )
   }
 
@@ -2978,6 +3051,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         }
       }
       SyncEventType.CHAT -> {
+        // Clear partner typing pill immediately when their message arrives
+        partnerTypingExpiryJob?.cancel()
+        _partnerIsTyping.value = false
         // Implicit Seen Guarantee: any incoming partner message proves partner saw all prior own messages
         _chatMessages.update { chatStateTracker.markPriorOwnSeenOnIncoming(it, event.sentAtMs) }
         val msg = ChatMessage(
@@ -2990,12 +3066,15 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           replyToMsgId = event.replyToMsgId,
           replyToSender = event.replyToSender,
           replyToText = event.replyToText,
+          sceneTimestampMs = event.sceneTimestampMs,
         )
         appendChat(msg)
         recordHighlightSpark()
         if (isActivelyViewingChat()) {
           _unreadChatCount.value = chatStateTracker.resetUnread()
           maybeSendChatSeenForLatestPartner()
+          // Also surface non-blocking corner preview if user is typing in Portrait mode
+          showCornerToast(msg)
         } else if (_isLandscape.value && !_dialogs.value.showChatDrawer) {
           _unreadChatCount.value = chatStateTracker.onIncomingPartnerMessage(isFullscreenWithChatClosed = true)
           showCornerToast(msg)
@@ -3009,6 +3088,25 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           _chatMessages.update {
             chatStateTracker.applySeenReceipt(it, seenId, seenAtMs = event.sentAtMs)
           }
+        }
+      }
+      SyncEventType.CHAT_REACT -> {
+        if (event.messageId.isNotBlank() && event.senderId.isNotBlank()) {
+          _chatMessages.update { list ->
+            ChatReactionReducer.applyReaction(list, event.messageId, event.senderId, event.reactionEmoji)
+          }
+        }
+      }
+      SyncEventType.CHAT_TYPING -> {
+        partnerTypingExpiryJob?.cancel()
+        if (event.isTypingFlag) {
+          _partnerIsTyping.value = true
+          partnerTypingExpiryJob = viewModelScope.launch {
+            delay(ChatTypingThrottler.PARTNER_EXPIRE_MS)
+            _partnerIsTyping.value = false
+          }
+        } else {
+          _partnerIsTyping.value = false
         }
       }
       SyncEventType.REACTION -> {
@@ -3275,6 +3373,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     replyToMsgId: String? = null,
     replyToSender: String? = null,
     replyToText: String? = null,
+    reactionEmoji: String? = null,
+    isTypingFlag: Boolean = false,
+    sceneTimestampMs: Long? = null,
   ) {
     val s = _activeSession.value ?: return
     if (s.isSolo) return
@@ -3304,6 +3405,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         replyToMsgId = replyToMsgId,
         replyToSender = replyToSender,
         replyToText = replyToText,
+        reactionEmoji = reactionEmoji,
+        isTypingFlag = isTypingFlag,
+        sceneTimestampMs = sceneTimestampMs,
       ),
     )
   }

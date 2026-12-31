@@ -114,6 +114,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val partnerName by viewModel.partnerName.collectAsStateWithLifecycle()
   val partnerStatusPill by viewModel.partnerStatusPill.collectAsStateWithLifecycle()
   val nudgeBanner by viewModel.nudgeBanner.collectAsStateWithLifecycle()
+  val partnerIsTyping by viewModel.partnerIsTyping.collectAsStateWithLifecycle()
   val incomingVoiceLabel by viewModel.incomingVoiceLabel.collectAsStateWithLifecycle()
   val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
   val recordingElapsedSec by viewModel.recordingElapsedSec.collectAsStateWithLifecycle()
@@ -383,166 +384,19 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         friendsUnreadCount = friendsUnreadCount,
       )
     } else {
-      PlayerRoomScreen(
+      PlayerRoomRoute(
         session = session,
-        connectionState = connectionState,
-        exoPlayer = viewModel.exoPlayer,
-        ytHandle = viewModel.ytHandle,
-        isPlaying = isPlaying,
-        isBuffering = isBuffering,
-        isLocked = isLocked,
+        viewModel = viewModel,
         inPipMode = inPipMode,
-        cinemaFocusMode = cinemaFocusMode,
-        isLandscape = isLandscape,
-        resizeOption = resizeOption,
-        subtitleStyle = subtitleStyle,
-        eyeCareDimFraction = eyeCareDim,
-        skipIntroSeconds = skipIntroSeconds,
-        nextEpisodeTitle = queueEpisodes.getOrNull(queueIndex + 1)?.title.orEmpty(),
-        nextEpisodeCountdown = nextEpisodeCountdown,
-        syncMetrics = syncMetrics,
-        partnerName = partnerName,
-        partnerStatusPill = partnerStatusPill,
-        nudgeBanner = nudgeBanner,
-        onDismissNudgeBanner = viewModel::dismissNudgeBanner,
-        incomingVoiceLabel = incomingVoiceLabel,
-        isRecordingVoice = isRecordingVoice,
-        recordingElapsedSec = recordingElapsedSec,
-        muteVoiceNotes = muteVoiceNotes,
-        selfReady = selfReady,
-        partnerReady = partnerReady,
-        countdownNumber = countdownNumber,
-        canControlPlayback = viewModel.canControlPlayback(),
-        chatMessages = chatMessages,
-        latestToastMessage = latestToast,
-        showChatDrawer = dialogs.showChatDrawer,
-        unreadChatCount = unreadChatCount,
-        reactions = reactions,
-        ytPositionMsFlow = viewModel.ytPositionMs,
-        ytDurationMs = ytDurMs,
-        onBackClick = {
-          if (session.isSolo) viewModel.leaveRoom() else viewModel.promptLeaveConfirm()
-        },
-        onPlayPauseClick = viewModel::togglePlayPause,
-        onSeekTo = viewModel::seekTo,
-        onSeekDelta = viewModel::seekDelta,
-        onSkipIntro = viewModel::skipIntroTogether,
-        onPlayNextEpisodeNow = viewModel::playNextEpisodeTogether,
-        onCancelNextEpisode = { viewModel.cancelNextEpisodeCountdown(true) },
-        onToggleReady = viewModel::toggleReady,
-        onTogglePolicy = viewModel::toggleControlPolicy,
-        onToggleLock = viewModel::toggleLock,
-        onToggleFocusMode = viewModel::toggleFocusMode,
-        onToggleFullscreen = viewModel::toggleLandscape,
-        onCycleResizeMode = viewModel::cycleResizeMode,
-        onShareInvite = {
-          val invite = viewModel.buildShareInvite()
-          val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, invite)
-          }
-          context.startActivity(Intent.createChooser(shareIntent, "Share CineSync Room Invite"))
-        },
-        onOpenSyncRadar = viewModel::openSyncRadar,
-        onOpenOffsetSheet = viewModel::openOffsetSheet,
-        onOpenAudioSheet = viewModel::openAudioSheet,
-        onOpenSubtitleSheet = viewModel::openSubtitleSheet,
-        onOpenAudioEnhancerSheet = viewModel::openAudioEnhancerSheet,
-        onOpenBookmarksSheet = viewModel::openBookmarksSheet,
-        onOpenQueueSheet = viewModel::openQueueSheet,
-        onStartVoiceHold = {
-          val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-          ) == PackageManager.PERMISSION_GRANTED
-          if (granted) {
-            viewModel.startVoiceRecording()
-          } else {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-          }
-        },
-        onStopVoiceSend = viewModel::stopVoiceRecordingAndSend,
-        onCancelVoice = viewModel::cancelVoiceRecording,
-        onToggleMuteVoiceNotes = { viewModel.setMuteVoiceNotes(!muteVoiceNotes) },
-        onToggleChat = viewModel::toggleChatDrawer,
-        onSendChat = viewModel::sendChatMessage,
-        onSendReaction = viewModel::sendReaction,
-        onCreatePoll = viewModel::createPoll,
-        onTypingChanged = viewModel::setTypingPresence,
-        onYtReady = viewModel::onYouTubeReady,
-        onYtStateChanged = viewModel::onYouTubeStateChanged,
-        onYtError = viewModel::onYouTubeError,
-        ytShowTapToResume = ytShowTapToResume,
-        onTapToResumeYouTube = viewModel::onTapToResumeYouTube,
-        pointerModeEnabled = pointerModeEnabled,
-        pointerRipples = pointerRipples,
-        intermissionState = intermissionState,
-        activePoll = activePoll,
-        partnerPresence = partnerPresence,
-        nudgeCooldownSec = nudgeCooldownSec,
-        secondarySubCues = secondarySubCues,
-        secondarySubEnabled = secondarySubEnabled,
-        secondarySubSizeSp = secondarySubSizeSp,
-        secondarySubColor = secondarySubColor,
-        onTogglePointerMode = viewModel::togglePointerMode,
-        onPointerTap = viewModel::sendPointer,
-        onOpenIntermissionPicker = viewModel::openIntermissionPicker,
-        onMarkIntermissionReady = viewModel::markIntermissionReady,
-        onResumeIntermissionNow = viewModel::resumeFromIntermissionNow,
-        onVotePoll = viewModel::votePoll,
-        onDismissPoll = viewModel::dismissPoll,
-        onSendNudge = viewModel::sendNudge,
-        onOpenRatingSheet = viewModel::openRatingSheet,
-        onOpenInviteQrSheet = viewModel::openInviteQrSheet,
-        turboLiteEnabled = turboLiteEnabled,
-        portraitTheaterMode = portraitTheaterMode,
-        clarityRewindState = clarityRewindState,
-        sleepTimerState = sleepTimerState,
-        customQuickReplies = customQuickReplies,
+        isAppInForeground = isAppInForeground,
         hasAudioPermission = hasAudioPermission,
-        onRequestAudioPermission = {
+        turnConfig = turnConfig,
+        onLaunchMicPermission = {
           micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         },
-        onTogglePortraitTheater = viewModel::togglePortraitTheaterMode,
-        onTriggerClarityRewind = viewModel::triggerSmartClarityRewind,
-        onOpenSleepTimer = viewModel::openSleepTimerSheet,
-        onSendSpoilerChat = { text, sp -> viewModel.sendChatMessage(text, isSpoiler = sp) },
-        onSendChatReply = { text, sp, replyTo -> viewModel.sendChatReply(text, isSpoiler = sp, replyTo = replyTo) },
-        isAppInForeground = isAppInForeground,
-        roomPresence = roomPresence,
-        relayDiagnostics = relayDiagnostics,
-        hostSuggestedMovieTitle = hostSuggestedMovieTitle,
         onChooseLocalMovie = {
           moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream"))
         },
-        onOpenMoreTools = viewModel::openMoreToolsSheet,
-        showQuickTypeBarRequest = showQuickTypeBarRequest,
-        onConsumeQuickTypeRequest = viewModel::consumeQuickTypeRequest,
-        webrtcHandle = viewModel.webrtcHandle,
-        turnConfig = turnConfig,
-        activeStreamQuality = activeStreamQuality,
-        natBlocked = natBlocked,
-        youtubeErrorInfo = youtubeErrorInfo,
-        cooperativeHold = cooperativeHold,
-        activeCombo = activeCombo,
-        highlightSparks = highlightSparks,
-        soundboardMuted = soundboardMuted,
-        soundboardCooldownSec = soundboardCooldownSec,
-        isInSyncPulse = isInSyncPulse,
-        showDurationMismatchSlider = showDurationMismatchSlider,
-        onWebRtcSignal = viewModel::onWebRtcSignal,
-        onWebRtcPlaybackState = viewModel::onWebRtcPlaybackState,
-        onWebRtcNetworkStats = viewModel::onWebRtcNetworkStats,
-        onWebRtcNatBlocked = viewModel::onWebRtcNatBlocked,
-        onDismissNatBlocked = viewModel::dismissNatBlocked,
-        onOpenSettings = viewModel::openSettings,
-        onOpenChangeVideo = viewModel::openChangeVideoDialog,
-        onPlayAnywayFromHold = viewModel::playAnywayFromHold,
-        onPlaySoundboard = viewModel::playSoundboardSound,
-        onToggleSoundboardMute = viewModel::toggleSoundboardMute,
-        onForceResync = viewModel::forceResyncNow,
-        onSceneOffsetChange = viewModel::setSceneOffsetMs,
-        onSelectStreamQuality = viewModel::setStreamQuality,
       )
     }
 
@@ -973,3 +827,242 @@ private fun queryVideosInFolder(context: android.content.Context, treeUri: Uri):
     emptyList()
   }
 }
+
+@Composable
+private fun PlayerRoomRoute(
+  session: com.example.model.RoomSession,
+  viewModel: CineSyncViewModel,
+  inPipMode: Boolean,
+  isAppInForeground: Boolean,
+  hasAudioPermission: Boolean,
+  turnConfig: com.example.stream.TurnServerConfig,
+  onLaunchMicPermission: () -> Unit,
+  onChooseLocalMovie: () -> Unit,
+) {
+  val context = LocalContext.current
+  val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+  val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+  val isBuffering by viewModel.isBuffering.collectAsStateWithLifecycle()
+  val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
+  val cinemaFocusMode by viewModel.cinemaFocusMode.collectAsStateWithLifecycle()
+  val isLandscape by viewModel.isLandscape.collectAsStateWithLifecycle()
+  val resizeOption by viewModel.resizeOption.collectAsStateWithLifecycle()
+  val subtitleStyle by viewModel.subtitleStyle.collectAsStateWithLifecycle()
+  val eyeCareDim by viewModel.eyeCareDimFraction.collectAsStateWithLifecycle()
+  val skipIntroSeconds by viewModel.skipIntroSeconds.collectAsStateWithLifecycle()
+  val queueEpisodes by viewModel.queueEpisodes.collectAsStateWithLifecycle()
+  val queueIndex by viewModel.queueIndex.collectAsStateWithLifecycle()
+  val nextEpisodeCountdown by viewModel.nextEpisodeCountdown.collectAsStateWithLifecycle()
+  val syncMetrics by viewModel.syncMetrics.collectAsStateWithLifecycle()
+  val partnerName by viewModel.partnerName.collectAsStateWithLifecycle()
+  val partnerStatusPill by viewModel.partnerStatusPill.collectAsStateWithLifecycle()
+  val nudgeBanner by viewModel.nudgeBanner.collectAsStateWithLifecycle()
+  val partnerIsTyping by viewModel.partnerIsTyping.collectAsStateWithLifecycle()
+  val incomingVoiceLabel by viewModel.incomingVoiceLabel.collectAsStateWithLifecycle()
+  val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
+  val recordingElapsedSec by viewModel.recordingElapsedSec.collectAsStateWithLifecycle()
+  val muteVoiceNotes by viewModel.muteVoiceNotes.collectAsStateWithLifecycle()
+  val selfReady by viewModel.selfReady.collectAsStateWithLifecycle()
+  val partnerReady by viewModel.partnerReady.collectAsStateWithLifecycle()
+  val countdownNumber by viewModel.countdownNumber.collectAsStateWithLifecycle()
+  val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+  val latestToast by viewModel.latestToast.collectAsStateWithLifecycle()
+  val dialogs by viewModel.dialogs.collectAsStateWithLifecycle()
+  val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
+  val reactions by viewModel.reactions.collectAsStateWithLifecycle()
+  val ytDurMs by viewModel.ytDurationMs.collectAsStateWithLifecycle()
+  val ytShowTapToResume by viewModel.ytShowTapToResume.collectAsStateWithLifecycle()
+  val pointerModeEnabled by viewModel.pointerModeEnabled.collectAsStateWithLifecycle()
+  val pointerRipples by viewModel.pointerRipples.collectAsStateWithLifecycle()
+  val intermissionState by viewModel.intermissionState.collectAsStateWithLifecycle()
+  val activePoll by viewModel.activePoll.collectAsStateWithLifecycle()
+  val partnerPresence by viewModel.partnerPresence.collectAsStateWithLifecycle()
+  val nudgeCooldownSec by viewModel.nudgeCooldownSec.collectAsStateWithLifecycle()
+  val secondarySubCues by viewModel.secondarySubCues.collectAsStateWithLifecycle()
+  val secondarySubEnabled by viewModel.secondarySubEnabled.collectAsStateWithLifecycle()
+  val secondarySubSizeSp by viewModel.secondarySubSizeSp.collectAsStateWithLifecycle()
+  val secondarySubColor by viewModel.secondarySubColor.collectAsStateWithLifecycle()
+  val turboLiteEnabled by viewModel.turboLiteEnabled.collectAsStateWithLifecycle()
+  val portraitTheaterMode by viewModel.portraitTheaterMode.collectAsStateWithLifecycle()
+  val clarityRewindState by viewModel.clarityRewindState.collectAsStateWithLifecycle()
+  val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
+  val customQuickReplies by viewModel.customQuickReplies.collectAsStateWithLifecycle()
+  val roomPresence by viewModel.roomPresence.collectAsStateWithLifecycle()
+  val relayDiagnostics by viewModel.relayDiagnostics.collectAsStateWithLifecycle()
+  val hostSuggestedMovieTitle by viewModel.hostSuggestedMovieTitle.collectAsStateWithLifecycle()
+  val showQuickTypeBarRequest by viewModel.showQuickTypeBarRequest.collectAsStateWithLifecycle()
+  val activeStreamQuality by viewModel.activeStreamQuality.collectAsStateWithLifecycle()
+  val natBlocked by viewModel.natBlocked.collectAsStateWithLifecycle()
+  val youtubeErrorInfo by viewModel.youtubeErrorInfo.collectAsStateWithLifecycle()
+  val cooperativeHold by viewModel.cooperativeHold.collectAsStateWithLifecycle()
+  val activeCombo by viewModel.activeComboEvent.collectAsStateWithLifecycle()
+  val highlightSparks by viewModel.highlightSparks.collectAsStateWithLifecycle()
+  val soundboardMuted by viewModel.soundboardMuted.collectAsStateWithLifecycle()
+  val soundboardCooldownSec by viewModel.soundboardCooldownSec.collectAsStateWithLifecycle()
+  val isInSyncPulse by viewModel.isInSyncPulse.collectAsStateWithLifecycle()
+  val showDurationMismatchSlider by viewModel.showDurationMismatchSlider.collectAsStateWithLifecycle()
+
+  PlayerRoomScreen(
+    session = session,
+    connectionState = connectionState,
+    exoPlayer = viewModel.exoPlayer,
+    ytHandle = viewModel.ytHandle,
+    isPlaying = isPlaying,
+    isBuffering = isBuffering,
+    isLocked = isLocked,
+    inPipMode = inPipMode,
+    cinemaFocusMode = cinemaFocusMode,
+    isLandscape = isLandscape,
+    resizeOption = resizeOption,
+    subtitleStyle = subtitleStyle,
+    eyeCareDimFraction = eyeCareDim,
+    skipIntroSeconds = skipIntroSeconds,
+    nextEpisodeTitle = queueEpisodes.getOrNull(queueIndex + 1)?.title.orEmpty(),
+    nextEpisodeCountdown = nextEpisodeCountdown,
+    syncMetrics = syncMetrics,
+    partnerName = partnerName,
+    partnerStatusPill = partnerStatusPill,
+    nudgeBanner = nudgeBanner,
+    onDismissNudgeBanner = viewModel::dismissNudgeBanner,
+    partnerIsTyping = partnerIsTyping,
+    selfSenderId = viewModel.localSenderId,
+    onReactToMessage = viewModel::toggleChatReaction,
+    onTagScene = viewModel::sendSceneBookmarkMessage,
+    onJumpToScene = viewModel::jumpToSceneTimestamp,
+    incomingVoiceLabel = incomingVoiceLabel,
+    isRecordingVoice = isRecordingVoice,
+    recordingElapsedSec = recordingElapsedSec,
+    muteVoiceNotes = muteVoiceNotes,
+    selfReady = selfReady,
+    partnerReady = partnerReady,
+    countdownNumber = countdownNumber,
+    canControlPlayback = viewModel.canControlPlayback(),
+    chatMessages = chatMessages,
+    latestToastMessage = latestToast,
+    showChatDrawer = dialogs.showChatDrawer,
+    unreadChatCount = unreadChatCount,
+    reactions = reactions,
+    ytPositionMsFlow = viewModel.ytPositionMs,
+    ytDurationMs = ytDurMs,
+    onBackClick = {
+      if (session.isSolo) viewModel.leaveRoom() else viewModel.promptLeaveConfirm()
+    },
+    onPlayPauseClick = viewModel::togglePlayPause,
+    onSeekTo = viewModel::seekTo,
+    onSeekDelta = viewModel::seekDelta,
+    onSkipIntro = viewModel::skipIntroTogether,
+    onPlayNextEpisodeNow = viewModel::playNextEpisodeTogether,
+    onCancelNextEpisode = { viewModel.cancelNextEpisodeCountdown(true) },
+    onToggleReady = viewModel::toggleReady,
+    onTogglePolicy = viewModel::toggleControlPolicy,
+    onToggleLock = viewModel::toggleLock,
+    onToggleFocusMode = viewModel::toggleFocusMode,
+    onToggleFullscreen = viewModel::toggleLandscape,
+    onCycleResizeMode = viewModel::cycleResizeMode,
+    onShareInvite = {
+      val invite = viewModel.buildShareInvite()
+      val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, invite)
+      }
+      context.startActivity(Intent.createChooser(shareIntent, "Share CineSync Room Invite"))
+    },
+    onOpenSyncRadar = viewModel::openSyncRadar,
+    onOpenOffsetSheet = viewModel::openOffsetSheet,
+    onOpenAudioSheet = viewModel::openAudioSheet,
+    onOpenSubtitleSheet = viewModel::openSubtitleSheet,
+    onOpenAudioEnhancerSheet = viewModel::openAudioEnhancerSheet,
+    onOpenBookmarksSheet = viewModel::openBookmarksSheet,
+    onOpenQueueSheet = viewModel::openQueueSheet,
+    onStartVoiceHold = {
+      val granted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (granted) {
+        viewModel.startVoiceRecording()
+      } else {
+        onLaunchMicPermission()
+      }
+    },
+    onStopVoiceSend = viewModel::stopVoiceRecordingAndSend,
+    onCancelVoice = viewModel::cancelVoiceRecording,
+    onToggleMuteVoiceNotes = { viewModel.setMuteVoiceNotes(!muteVoiceNotes) },
+    onToggleChat = viewModel::toggleChatDrawer,
+    onSendChat = viewModel::sendChatMessage,
+    onSendReaction = viewModel::sendReaction,
+    onCreatePoll = viewModel::createPoll,
+    onTypingChanged = viewModel::setTypingPresence,
+    onYtReady = viewModel::onYouTubeReady,
+    onYtStateChanged = viewModel::onYouTubeStateChanged,
+    onYtError = viewModel::onYouTubeError,
+    ytShowTapToResume = ytShowTapToResume,
+    onTapToResumeYouTube = viewModel::onTapToResumeYouTube,
+    pointerModeEnabled = pointerModeEnabled,
+    pointerRipples = pointerRipples,
+    intermissionState = intermissionState,
+    activePoll = activePoll,
+    partnerPresence = partnerPresence,
+    nudgeCooldownSec = nudgeCooldownSec,
+    secondarySubCues = secondarySubCues,
+    secondarySubEnabled = secondarySubEnabled,
+    secondarySubSizeSp = secondarySubSizeSp,
+    secondarySubColor = secondarySubColor,
+    onTogglePointerMode = viewModel::togglePointerMode,
+    onPointerTap = viewModel::sendPointer,
+    onOpenIntermissionPicker = viewModel::openIntermissionPicker,
+    onMarkIntermissionReady = viewModel::markIntermissionReady,
+    onResumeIntermissionNow = viewModel::resumeFromIntermissionNow,
+    onVotePoll = viewModel::votePoll,
+    onDismissPoll = viewModel::dismissPoll,
+    onSendNudge = viewModel::sendNudge,
+    onOpenRatingSheet = viewModel::openRatingSheet,
+    onOpenInviteQrSheet = viewModel::openInviteQrSheet,
+    turboLiteEnabled = turboLiteEnabled,
+    portraitTheaterMode = portraitTheaterMode,
+    clarityRewindState = clarityRewindState,
+    sleepTimerState = sleepTimerState,
+    customQuickReplies = customQuickReplies,
+    hasAudioPermission = hasAudioPermission,
+    onRequestAudioPermission = onLaunchMicPermission,
+    onTogglePortraitTheater = viewModel::togglePortraitTheaterMode,
+    onTriggerClarityRewind = viewModel::triggerSmartClarityRewind,
+    onOpenSleepTimer = viewModel::openSleepTimerSheet,
+    onSendSpoilerChat = { text, sp -> viewModel.sendChatMessage(text, isSpoiler = sp) },
+    onSendChatReply = { text, sp, replyTo -> viewModel.sendChatReply(text, isSpoiler = sp, replyTo = replyTo) },
+    isAppInForeground = isAppInForeground,
+    roomPresence = roomPresence,
+    relayDiagnostics = relayDiagnostics,
+    hostSuggestedMovieTitle = hostSuggestedMovieTitle,
+    onChooseLocalMovie = onChooseLocalMovie,
+    onOpenMoreTools = viewModel::openMoreToolsSheet,
+    showQuickTypeBarRequest = showQuickTypeBarRequest,
+    onConsumeQuickTypeRequest = viewModel::consumeQuickTypeRequest,
+    webrtcHandle = viewModel.webrtcHandle,
+    turnConfig = turnConfig,
+    activeStreamQuality = activeStreamQuality,
+    natBlocked = natBlocked,
+    youtubeErrorInfo = youtubeErrorInfo,
+    cooperativeHold = cooperativeHold,
+    activeCombo = activeCombo,
+    highlightSparks = highlightSparks,
+    soundboardMuted = soundboardMuted,
+    soundboardCooldownSec = soundboardCooldownSec,
+    isInSyncPulse = isInSyncPulse,
+    showDurationMismatchSlider = showDurationMismatchSlider,
+    onWebRtcSignal = viewModel::onWebRtcSignal,
+    onWebRtcPlaybackState = viewModel::onWebRtcPlaybackState,
+    onWebRtcNetworkStats = viewModel::onWebRtcNetworkStats,
+    onWebRtcNatBlocked = viewModel::onWebRtcNatBlocked,
+    onDismissNatBlocked = viewModel::dismissNatBlocked,
+    onOpenSettings = viewModel::openSettings,
+    onOpenChangeVideo = viewModel::openChangeVideoDialog,
+    onPlayAnywayFromHold = viewModel::playAnywayFromHold,
+    onPlaySoundboard = viewModel::playSoundboardSound,
+    onToggleSoundboardMute = viewModel::toggleSoundboardMute,
+    onForceResync = viewModel::forceResyncNow,
+    onSceneOffsetChange = viewModel::setSceneOffsetMs,
+    onSelectStreamQuality = viewModel::setStreamQuality,
+  )
+}
+

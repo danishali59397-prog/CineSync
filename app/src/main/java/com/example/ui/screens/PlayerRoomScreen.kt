@@ -11,6 +11,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -24,6 +26,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -31,6 +34,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
@@ -50,6 +54,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,7 +68,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -105,6 +113,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -140,6 +150,7 @@ import com.example.cinema.LivePoll
 import com.example.cinema.PartnerPresence
 import com.example.cinema.QuickRepliesCodec
 import com.example.cinema.SleepTimerState
+import com.example.cinema.SpoilerChatCodec
 import com.example.model.ChatMessage
 import com.example.model.ConnectionState
 import com.example.model.ReactionParticle
@@ -160,6 +171,7 @@ import com.example.ui.components.ChatCornerToast
 import com.example.ui.components.ChatDrawerOverlay
 import com.example.ui.components.CinemaTypingBar
 import com.example.ui.components.NewMessageJumpPill
+import com.example.ui.components.PartnerTypingPill
 import com.example.ui.components.FloatingReactionsLayer
 import com.example.ui.components.IntermissionOverlay
 import com.example.ui.components.LivePollCornerPill
@@ -223,6 +235,11 @@ fun PlayerRoomScreen(
   partnerStatusPill: String,
   nudgeBanner: com.example.ui.NudgeBanner? = null,
   onDismissNudgeBanner: () -> Unit = {},
+  partnerIsTyping: Boolean = false,
+  selfSenderId: String = "",
+  onReactToMessage: (String, String) -> Unit = { _, _ -> },
+  onTagScene: () -> Unit = {},
+  onJumpToScene: (Long) -> Unit = {},
   incomingVoiceLabel: String,
   isRecordingVoice: Boolean,
   recordingElapsedSec: Int,
@@ -370,7 +387,8 @@ fun PlayerRoomScreen(
     }
   }
 
-  var hudVisible by remember { mutableStateOf(true) }
+  var hudVisible by remember { mutableStateOf(!isPlaying) }
+  var isScrubbing by remember { mutableStateOf(false) }
   var showRelayDebug by remember { mutableStateOf(false) }
   var showQuickTypeBar by remember { mutableStateOf(false) }
   var portraitReplyingTo by remember { mutableStateOf<ChatMessage?>(null) }
@@ -378,13 +396,17 @@ fun PlayerRoomScreen(
   var portraitFocusTick by remember { mutableIntStateOf(0) }
   var portraitHighlightId by remember { mutableStateOf<String?>(null) }
   var portraitShowNewMsgPill by remember { mutableStateOf(false) }
+  var portraitTypingToast by remember { mutableStateOf<ChatMessage?>(null) }
+  var cachedPortraitContainerHeight by remember { mutableStateOf(0.dp) }
   var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var isAutoDimmed by remember { mutableStateOf(false) }
   var savedBrightnessBeforeDim by remember { mutableFloatStateOf(-1f) }
   var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
   var pinchScale by remember { mutableFloatStateOf(1f) }
   var zoomPillLabel by remember { mutableStateOf("") }
-  var doubleTapFeedback by remember { mutableStateOf("") }
+  var doubleTapSide by remember { mutableIntStateOf(0) }
+  var doubleTapBurstTick by remember { mutableIntStateOf(0) }
+  val doubleTapAnim = remember { Animatable(0f) }
   var gestureHudLabel by remember { mutableStateOf("") }
   var gestureHudProgress by remember { mutableFloatStateOf(0f) }
   var brightnessFraction by remember {
@@ -432,9 +454,9 @@ fun PlayerRoomScreen(
     onDispose { restoreBrightnessIfDimmed() }
   }
 
-  // Calm single HUD auto-hide timer: 3500ms while playing
-  LaunchedEffect(hudVisible, isPlaying, showChatDrawer, showQuickTypeBar, isLocked, isRecordingVoice, lastInteractionMs) {
-    if (hudVisible && isPlaying && !showChatDrawer && !showQuickTypeBar && !isLocked && !isRecordingVoice) {
+  // Calm single HUD auto-hide timer: 3500ms while playing (stays visible while paused or actively scrubbing)
+  LaunchedEffect(hudVisible, isPlaying, isScrubbing, showChatDrawer, showQuickTypeBar, isLocked, isRecordingVoice, lastInteractionMs) {
+    if (hudVisible && isPlaying && !isScrubbing && !showChatDrawer && !showQuickTypeBar && !isLocked && !isRecordingVoice) {
       delay(3_500L)
       hudVisible = false
     }
@@ -445,10 +467,15 @@ fun PlayerRoomScreen(
       gestureHudLabel = ""
     }
   }
-  LaunchedEffect(doubleTapFeedback) {
-    if (doubleTapFeedback.isNotEmpty()) {
-      delay(800L)
-      doubleTapFeedback = ""
+  LaunchedEffect(doubleTapBurstTick) {
+    if (doubleTapBurstTick > 0) {
+      doubleTapAnim.snapTo(0f)
+      doubleTapAnim.animateTo(
+        targetValue = 1f,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+      )
+      doubleTapSide = 0
+      doubleTapAnim.snapTo(0f)
     }
   }
   LaunchedEffect(zoomPillLabel) {
@@ -504,6 +531,18 @@ fun PlayerRoomScreen(
   LaunchedEffect(portraitNearBottom) {
     if (portraitNearBottom) portraitShowNewMsgPill = false
   }
+  LaunchedEffect(latestToastMessage?.id, isImeVisible, isFullscreenOrPip) {
+    if (!isFullscreenOrPip && isImeVisible && latestToastMessage != null) {
+      val incoming = latestToastMessage
+      portraitTypingToast = incoming
+      delay(3_500L)
+      if (portraitTypingToast?.id == incoming.id) {
+        portraitTypingToast = null
+      }
+    } else if (!isImeVisible || isFullscreenOrPip) {
+      portraitTypingToast = null
+    }
+  }
 
   val videoTopPadding by animateDpAsState(
     targetValue = if (!isFullscreenOrPip && isImeVisible) 0.dp else 56.dp,
@@ -513,7 +552,7 @@ fun PlayerRoomScreen(
 
   // Single root tree: Slot 0 of Column ALWAYS holds the exact same video surface instance
   // across Portrait, Landscape Fullscreen, AND PiP so WebView/SurfaceView is NEVER recreated.
-  Box(
+  BoxWithConstraints(
     modifier = modifier
       .fillMaxSize()
       .background(if (isFullscreenOrPip) letterboxBg else OledObsidian)
@@ -531,6 +570,18 @@ fun PlayerRoomScreen(
         }
       },
   ) {
+    if (!isFullscreenOrPip && !isImeVisible && maxHeight > 400.dp) {
+      cachedPortraitContainerHeight = maxHeight
+    }
+    val refPortraitHeight = if (cachedPortraitContainerHeight > 0.dp) cachedPortraitContainerHeight else maxHeight
+    val basePortraitVideoHeight = (refPortraitHeight * 0.38f).coerceIn(280.dp, 340.dp)
+    val minBottomTypingSpace = if (portraitReplyingTo != null) 114.dp else 72.dp
+    val portraitVideoHeight = if (isImeVisible && maxHeight > 0.dp) {
+      basePortraitVideoHeight.coerceAtMost((maxHeight - minBottomTypingSpace).coerceAtLeast(180.dp))
+    } else {
+      basePortraitVideoHeight
+    }
+
     // LAYER 1: Persistent video surface at fixed Column slot 0 + Portrait lower panel
     Column(modifier = Modifier.fillMaxSize()) {
       key("persistent_video_surface") {
@@ -538,7 +589,7 @@ fun PlayerRoomScreen(
           Modifier
             .fillMaxWidth()
             .padding(top = videoTopPadding)
-            .aspectRatio(16f / 9f)
+            .height(portraitVideoHeight)
             .background(ComposeColor.Black)
             .onSizeChanged { containerSize = it }
         } else {
@@ -704,7 +755,9 @@ fun PlayerRoomScreen(
                       lastInteractionMs = System.currentTimeMillis()
                       restoreBrightnessIfDimmed()
                       if (isLocked || pointerModeEnabled) return@detectTapGestures
-                      if (offset.x >= containerSize.width * 0.4f && offset.x <= containerSize.width * 0.6f) {
+                      val leftBound = containerSize.width * 0.35f
+                      val rightBound = containerSize.width * 0.65f
+                      if (offset.x in leftBound..rightBound) {
                         if (pinchScale > 1.04f) {
                           pinchScale = 1.0f
                           zoomPillLabel = "Zoom: ${resizeOption.label}"
@@ -714,12 +767,14 @@ fun PlayerRoomScreen(
                         return@detectTapGestures
                       }
                       if (!canControlPlayback) return@detectTapGestures
-                      if (offset.x < containerSize.width * 0.4f) {
+                      if (offset.x < leftBound) {
                         onSeekDelta(-10_000L)
-                        doubleTapFeedback = "−10s"
-                      } else if (offset.x > containerSize.width * 0.6f) {
+                        doubleTapSide = -1
+                        doubleTapBurstTick++
+                      } else if (offset.x > rightBound) {
                         onSeekDelta(10_000L)
-                        doubleTapFeedback = "+10s"
+                        doubleTapSide = 1
+                        doubleTapBurstTick++
                       }
                     },
                   )
@@ -795,20 +850,12 @@ fun PlayerRoomScreen(
               )
             }
 
-            androidx.compose.animation.AnimatedVisibility(
-              visible = doubleTapFeedback.isNotEmpty(),
-              enter = fadeIn(),
-              exit = fadeOut(),
-              modifier = Modifier.align(Alignment.Center),
-            ) {
-              Surface(color = CinemaScrim, shape = RoundedCornerShape(14.dp)) {
-                Text(
-                  text = doubleTapFeedback,
-                  style = if (isLandscape) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-                  color = ComposeColor.White,
-                  modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                )
-              }
+            if (doubleTapSide != 0 && doubleTapAnim.value > 0.001f) {
+              DoubleTapSeekRipple(
+                isForward = doubleTapSide > 0,
+                progress = doubleTapAnim.value,
+                modifier = Modifier.fillMaxSize(),
+              )
             }
 
             androidx.compose.animation.AnimatedVisibility(
@@ -961,61 +1008,206 @@ fun PlayerRoomScreen(
               }
             }
 
-            // Portrait-only center transport buttons inside 16:9 frame
+            // Portrait-only tap-to-show overlay HUD (center transport + bottom gradient scrim seekbar/zoom/Full)
             if (!isLandscape) {
               androidx.compose.animation.AnimatedVisibility(
                 visible = hudVisible && !isLocked && session.mediaRef.isNotBlank(),
-                enter = fadeIn(tween(250)),
-                exit = fadeOut(tween(250)),
-                modifier = Modifier.align(Alignment.Center),
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(160)),
+                modifier = Modifier.fillMaxSize(),
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                  Surface(
-                    onClick = {
-                      lastInteractionMs = System.currentTimeMillis()
-                      if (canControlPlayback) onSeekDelta(-10_000L)
-                    },
-                    color = CinemaScrim,
-                    shape = CircleShape,
-                    modifier = Modifier.size(48.dp).testTag("rewind_10_button"),
+                Box(modifier = Modifier.fillMaxSize()) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = Modifier.align(Alignment.Center),
                   ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.cd_rewind_10), tint = ComposeColor.White)
+                    Surface(
+                      onClick = {
+                        lastInteractionMs = System.currentTimeMillis()
+                        if (canControlPlayback) {
+                          onSeekDelta(-10_000L)
+                          doubleTapSide = -1
+                          doubleTapBurstTick++
+                        }
+                      },
+                      color = CinemaScrim,
+                      shape = CircleShape,
+                      modifier = Modifier.size(48.dp).testTag("rewind_10_button"),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.cd_rewind_10), tint = ComposeColor.White)
+                      }
+                    }
+                    Surface(
+                      onClick = {
+                        lastInteractionMs = System.currentTimeMillis()
+                        if (canControlPlayback) onPlayPauseClick()
+                      },
+                      color = CinemaCoral.copy(alpha = if (canControlPlayback) 0.94f else 0.45f),
+                      shape = CircleShape,
+                      modifier = Modifier.size(58.dp).testTag("play_pause_button"),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                          if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                          contentDescription = stringResource(R.string.cd_play_pause),
+                          tint = OledObsidian,
+                          modifier = Modifier.size(34.dp),
+                        )
+                      }
+                    }
+                    Surface(
+                      onClick = {
+                        lastInteractionMs = System.currentTimeMillis()
+                        if (canControlPlayback) {
+                          onSeekDelta(10_000L)
+                          doubleTapSide = 1
+                          doubleTapBurstTick++
+                        }
+                      },
+                      color = CinemaScrim,
+                      shape = CircleShape,
+                      modifier = Modifier.size(48.dp).testTag("forward_10_button"),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.cd_forward_10), tint = ComposeColor.White)
+                      }
                     }
                   }
-                  Surface(
-                    onClick = {
-                      lastInteractionMs = System.currentTimeMillis()
-                      if (canControlPlayback) onPlayPauseClick()
-                    },
-                    color = CinemaCoral.copy(alpha = if (canControlPlayback) 0.92f else 0.45f),
-                    shape = CircleShape,
-                    modifier = Modifier.size(58.dp).testTag("play_pause_button"),
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Icon(
-                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(R.string.cd_play_pause),
-                        tint = OledObsidian,
-                        modifier = Modifier.size(34.dp),
+
+                  // Subtle bottom gradient scrim with elapsed, seekbar, duration, Fit/Fill zoom, and dark-pill Full button
+                  Box(
+                    modifier = Modifier
+                      .align(Alignment.BottomCenter)
+                      .fillMaxWidth()
+                      .background(
+                        Brush.verticalGradient(
+                          listOf(
+                            ComposeColor.Transparent,
+                            ComposeColor(0xBD07090F),
+                          ),
+                        ),
                       )
+                      .padding(start = 10.dp, end = 8.dp, top = 20.dp, bottom = 6.dp),
+                  ) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                      Box(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                          SeekbarHighlightSparks(
+                            sparks = highlightSparks,
+                            durationMs = if (session.watchMode == WatchMode.YOUTUBE || session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+                              ytDurationMs
+                            } else {
+                              syncMetrics.localDurationMs
+                            },
+                            modifier = Modifier.padding(horizontal = 42.dp),
+                          )
+                          IsolatedSeekBar(
+                            exoPlayer = exoPlayer,
+                            watchMode = if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) WatchMode.YOUTUBE else session.watchMode,
+                            ytPositionMs = ytPositionMs,
+                            ytPositionMsFlow = ytPositionMsFlow,
+                            ytDurationMs = ytDurationMs,
+                            enabled = canControlPlayback && (session.mediaRef.isNotBlank() || session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC),
+                            onSeekTo = onSeekTo,
+                            onScrubStateChanged = { scrubbing ->
+                              isScrubbing = scrubbing
+                              lastInteractionMs = System.currentTimeMillis()
+                            },
+                          )
+                        }
+                      }
+                      IconButton(
+                        onClick = {
+                          lastInteractionMs = System.currentTimeMillis()
+                          val all = VideoResizeOption.entries
+                          val nextOption = all[(all.indexOf(resizeOption) + 1) % all.size]
+                          pinchScale = 1.0f
+                          zoomPillLabel = "Zoom: ${nextOption.label}"
+                          onCycleResizeMode()
+                        },
+                        modifier = Modifier.testTag("portrait_resize_zoom_button"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Rounded.AspectRatio,
+                          contentDescription = "Cycle Fit/Fill zoom",
+                          tint = if (resizeOption != VideoResizeOption.FIT || pinchScale > 1.04f) SyncCyan else ComposeColor.White,
+                          modifier = Modifier.size(20.dp),
+                        )
+                      }
+                      Surface(
+                        onClick = {
+                          lastInteractionMs = System.currentTimeMillis()
+                          onToggleFullscreen()
+                        },
+                        color = OledSurfaceElevated.copy(alpha = 0.88f),
+                        border = BorderStroke(0.8.dp, OledBorder),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                          .heightIn(min = 48.dp)
+                          .testTag("fullscreen_button"),
+                      ) {
+                        Row(
+                          modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                          Icon(
+                            Icons.Rounded.Fullscreen,
+                            contentDescription = stringResource(R.string.cd_fullscreen),
+                            tint = ComposeColor.White,
+                            modifier = Modifier.size(18.dp),
+                          )
+                          Text(
+                            text = "Full",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ComposeColor.White,
+                          )
+                        }
+                      }
                     }
                   }
+                }
+              }
+
+              // Non-blocking 1-line incoming message preview pill while typing in Portrait
+              val typingPreview = portraitTypingToast
+              androidx.compose.animation.AnimatedVisibility(
+                visible = isImeVisible && typingPreview != null,
+                enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+                modifier = Modifier
+                  .align(Alignment.BottomStart)
+                  .padding(start = 10.dp, end = 10.dp, bottom = if (hudVisible) 66.dp else 10.dp),
+              ) {
+                if (typingPreview != null) {
+                  val previewSpoiler = SpoilerChatCodec.isSpoiler(typingPreview.text)
                   Surface(
-                    onClick = {
-                      lastInteractionMs = System.currentTimeMillis()
-                      if (canControlPlayback) onSeekDelta(10_000L)
-                    },
-                    color = CinemaScrim,
-                    shape = CircleShape,
-                    modifier = Modifier.size(48.dp).testTag("forward_10_button"),
+                    color = GlassPillSurface,
+                    border = BorderStroke(0.8.dp, SyncCyan.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                      .widthIn(max = 290.dp)
+                      .testTag("portrait_typing_incoming_pill"),
                   ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.cd_forward_10), tint = ComposeColor.White)
-                    }
+                    Text(
+                      text = if (previewSpoiler) {
+                        "💬 ${typingPreview.senderName}: Spoiler message"
+                      } else {
+                        "💬 ${typingPreview.senderName}: ${typingPreview.text}"
+                      },
+                      style = MaterialTheme.typography.labelMedium,
+                      color = if (previewSpoiler) MaterialTheme.colorScheme.error else ComposeColor.White,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
                   }
                 }
               }
@@ -1086,82 +1278,8 @@ fun PlayerRoomScreen(
         }
       }
 
-      // Portrait lower area: Seekbar (collapses to slim 4dp bar while typing) + waiting strip + bottom-anchored chat
+      // Portrait lower area: waiting strip + bottom-anchored chat (collapsed while keyboard open so movie keeps full big size)
       if (!isFullscreenOrPip) {
-        Surface(
-          color = OledSurface,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          if (isImeVisible) {
-            SlimProgressBar(
-              exoPlayer = exoPlayer,
-              watchMode = if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) WatchMode.YOUTUBE else session.watchMode,
-              ytPositionMs = ytPositionMs,
-              ytPositionMsFlow = ytPositionMsFlow,
-              ytDurationMs = ytDurationMs,
-              modifier = Modifier.fillMaxWidth(),
-            )
-          } else {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 2.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Box(modifier = Modifier.weight(1f)) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                  SeekbarHighlightSparks(
-                    sparks = highlightSparks,
-                    durationMs = if (session.watchMode == WatchMode.YOUTUBE || session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
-                      ytDurationMs
-                    } else {
-                      syncMetrics.localDurationMs
-                    },
-                    modifier = Modifier.padding(horizontal = 42.dp),
-                  )
-                  IsolatedSeekBar(
-                    exoPlayer = exoPlayer,
-                    watchMode = if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) WatchMode.YOUTUBE else session.watchMode,
-                    ytPositionMs = ytPositionMs,
-                    ytPositionMsFlow = ytPositionMsFlow,
-                    ytDurationMs = ytDurationMs,
-                    enabled = canControlPlayback && (session.mediaRef.isNotBlank() || session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC),
-                    onSeekTo = onSeekTo,
-                  )
-                }
-              }
-              Spacer(Modifier.width(6.dp))
-              Surface(
-                onClick = onToggleFullscreen,
-                color = OledSurfaceElevated,
-                border = BorderStroke(0.8.dp, OledBorder),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                  .heightIn(min = 48.dp)
-                  .testTag("fullscreen_button"),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                  Icon(
-                    Icons.Rounded.Fullscreen,
-                    contentDescription = stringResource(R.string.cd_fullscreen),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Text(
-                    text = "Full",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                  )
-                }
-              }
-            }
-          }
-        }
 
         if (!session.isSolo && !roomPresence.isPartnerOnline && !isImeVisible) {
           Surface(
@@ -1268,76 +1386,83 @@ fun PlayerRoomScreen(
             )
           }
 
-          // ONLY the chat LazyColumn area gets weight(1f, fill = true)
-          Box(
-            modifier = Modifier
-              .weight(1f, fill = true)
-              .fillMaxWidth()
-              .background(OledObsidian),
-          ) {
-            if (reversedChatMessages.isEmpty()) {
-              Box(
-                modifier = Modifier
-                  .fillMaxSize()
-                  .padding(20.dp),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = "Live E2E encrypted chat • Swipe right on a message to reply.\nTap “Full” above for immersive widescreen cinema.",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            } else {
-              LazyColumn(
-                state = chatListState,
-                reverseLayout = true,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
-                modifier = Modifier.fillMaxSize(),
-              ) {
-                items(
-                  items = reversedChatMessages,
-                  key = { it.id },
-                  contentType = { if (it.isSystem) "sys" else "msg" },
-                ) { msg ->
-                  ChatBubble(
-                    msg = msg,
-                    isLatestMine = msg.isMine && msg.id == latestMineMsgId,
-                    isHighlighted = msg.id == portraitHighlightId,
-                    onRequestReply = {
-                      portraitReplyingTo = it
-                      portraitExtrasTrayOpen = false
-                      portraitFocusTick++
-                    },
-                    onQuoteClick = { targetId ->
-                      val idx = reversedChatMessages.indexOfFirst { it.id == targetId }
-                      if (idx >= 0) {
-                        portraitHighlightId = targetId
-                        portraitScope.launch { chatListState.animateScrollToItem(idx) }
+          // ONLY the chat LazyColumn area gets weight(1f, fill = true). Collapsed when keyboard opens so big movie + full typing bar fit cleanly.
+          if (!isImeVisible) {
+            Box(
+              modifier = Modifier
+                .weight(1f, fill = true)
+                .fillMaxWidth()
+                .background(OledObsidian),
+            ) {
+              if (reversedChatMessages.isEmpty()) {
+                Box(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = "Live E2E encrypted chat • Double-tap to ❤️, long-press to react,\nor swipe right to reply. Tap video for controls & Fullscreen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              } else {
+                LazyColumn(
+                  state = chatListState,
+                  reverseLayout = true,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
+                  modifier = Modifier.fillMaxSize(),
+                ) {
+                  items(
+                    items = reversedChatMessages,
+                    key = { it.id },
+                    contentType = { if (it.isSystem) "sys" else "msg" },
+                  ) { msg ->
+                    ChatBubble(
+                      msg = msg,
+                      isLatestMine = msg.isMine && msg.id == latestMineMsgId,
+                      isHighlighted = msg.id == portraitHighlightId,
+                      selfSenderId = selfSenderId,
+                      onRequestReply = {
+                        portraitReplyingTo = it
+                        portraitExtrasTrayOpen = false
+                        portraitFocusTick++
+                      },
+                      onQuoteClick = { targetId ->
+                        val idx = reversedChatMessages.indexOfFirst { it.id == targetId }
+                        if (idx >= 0) {
+                          portraitHighlightId = targetId
+                          portraitScope.launch { chatListState.animateScrollToItem(idx) }
+                        }
+                      },
+                      onReact = onReactToMessage,
+                      onJumpToScene = onJumpToScene,
+                    )
+                  }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                  visible = portraitShowNewMsgPill,
+                  enter = fadeIn(tween(150)),
+                  exit = fadeOut(tween(140)),
+                  modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp),
+                ) {
+                  NewMessageJumpPill(
+                    onClick = {
+                      portraitShowNewMsgPill = false
+                      if (reversedChatMessages.isNotEmpty()) {
+                        portraitScope.launch { chatListState.animateScrollToItem(0) }
                       }
                     },
                   )
                 }
               }
-              androidx.compose.animation.AnimatedVisibility(
-                visible = portraitShowNewMsgPill,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(140)),
-                modifier = Modifier
-                  .align(Alignment.BottomCenter)
-                  .padding(bottom = 8.dp),
-              ) {
-                NewMessageJumpPill(
-                  onClick = {
-                    portraitShowNewMsgPill = false
-                    if (reversedChatMessages.isNotEmpty()) {
-                      portraitScope.launch { chatListState.animateScrollToItem(0) }
-                    }
-                  },
-                )
-              }
             }
+          } else {
+            Spacer(modifier = Modifier.weight(1f, fill = true))
           }
 
           // Non-weighted bottom column: Toggleable Extras Tray + Reply Banner + Fixed 54dp Input Bar
@@ -1423,6 +1548,37 @@ fun PlayerRoomScreen(
                       rttMs = syncMetrics.rttMs,
                       onClick = onForceResync,
                     )
+                    Surface(
+                      onClick = {
+                        onTagScene()
+                        portraitExtrasTrayOpen = false
+                      },
+                      color = SyncCyan.copy(alpha = 0.14f),
+                      border = BorderStroke(0.8.dp, SyncCyan.copy(alpha = 0.6f)),
+                      shape = RoundedCornerShape(999.dp),
+                      modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("portrait_tag_scene_chip"),
+                    ) {
+                      Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Rounded.BookmarkAdd,
+                          contentDescription = "Tag current scene",
+                          tint = SyncCyan,
+                          modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                          text = "Tag Scene",
+                          style = MaterialTheme.typography.labelMedium,
+                          color = SyncCyan,
+                          fontWeight = FontWeight.SemiBold,
+                        )
+                      }
+                    }
                   }
 
                   // Row 2: Compact Soundboard
@@ -1477,6 +1633,13 @@ fun PlayerRoomScreen(
               }
             }
 
+            PartnerTypingPill(
+              partnerName = partnerName,
+              visible = partnerIsTyping,
+              isAppInForeground = isAppInForeground,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+            )
+
             CinemaTypingBar(
               quickReplies = customQuickReplies,
               hasAudioPermission = hasAudioPermission,
@@ -1518,7 +1681,7 @@ fun PlayerRoomScreen(
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "Tap “Full” above for horizontal fullscreen, or ⋮ More Tools for audio enhancer, subtitles & sleep timer.",
+                text = "Tap the video for controls & fullscreen, or ⋮ More Tools for audio enhancer, subtitles & sleep timer.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -1935,6 +2098,10 @@ fun PlayerRoomScreen(
                     ytDurationMs = ytDurationMs,
                     enabled = canControlPlayback,
                     onSeekTo = onSeekTo,
+                    onScrubStateChanged = { scrubbing ->
+                      isScrubbing = scrubbing
+                      lastInteractionMs = System.currentTimeMillis()
+                    },
                   )
                 }
               }
@@ -2018,24 +2185,33 @@ fun PlayerRoomScreen(
       }
 
       if (showQuickTypeBar && !showChatDrawer && !session.isSolo && !cinemaFocusMode) {
-        CinemaTypingBar(
-          quickReplies = customQuickReplies,
-          hasAudioPermission = hasAudioPermission,
-          onRequestAudioPermission = onRequestAudioPermission,
-          onSend = { text, sp ->
-            onSendSpoilerChat(text, sp)
-            showQuickTypeBar = false
-          },
-          onQuickReplyTap = { phrase -> onSendChat(phrase) },
-          onTypingChanged = onTypingChanged,
-          applyImePadding = true,
-          isFullscreenFloating = true,
-          showQuickReplies = false,
+        Column(
           modifier = Modifier
             .align(Alignment.BottomCenter)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        )
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          PartnerTypingPill(
+            partnerName = partnerName,
+            visible = partnerIsTyping,
+            isAppInForeground = isAppInForeground,
+          )
+          CinemaTypingBar(
+            quickReplies = customQuickReplies,
+            hasAudioPermission = hasAudioPermission,
+            onRequestAudioPermission = onRequestAudioPermission,
+            onSend = { text, sp ->
+              onSendSpoilerChat(text, sp)
+              showQuickTypeBar = false
+            },
+            onQuickReplyTap = { phrase -> onSendChat(phrase) },
+            onTypingChanged = onTypingChanged,
+            applyImePadding = true,
+            isFullscreenFloating = true,
+            showQuickReplies = false,
+          )
+        }
       }
 
       if (!session.isSolo && !cinemaFocusMode) {
@@ -2045,10 +2221,17 @@ fun PlayerRoomScreen(
           quickReplies = customQuickReplies,
           hasAudioPermission = hasAudioPermission,
           onRequestAudioPermission = onRequestAudioPermission,
+          partnerName = partnerName,
+          partnerIsTyping = partnerIsTyping,
+          isAppInForeground = isAppInForeground,
+          selfSenderId = selfSenderId,
           onSendMessage = onSendChat,
           onSendSpoilerMessage = onSendSpoilerChat,
           onSendReply = onSendChatReply,
           onSendReaction = onSendReaction,
+          onReactToMessage = onReactToMessage,
+          onTagScene = onTagScene,
+          onJumpToScene = onJumpToScene,
           onCreatePoll = onCreatePoll,
           onTypingChanged = onTypingChanged,
           onClose = onToggleChat,
@@ -2341,6 +2524,70 @@ private fun ExoSurfaceViewWithSubtitles(
 }
 
 @Composable
+private fun DoubleTapSeekRipple(
+  isForward: Boolean,
+  progress: Float,
+  modifier: Modifier = Modifier,
+) {
+  val alpha = if (progress < 0.25f) {
+    (progress / 0.25f).coerceIn(0f, 1f)
+  } else {
+    (1f - (progress - 0.25f) / 0.75f).coerceIn(0f, 1f)
+  }
+  Box(modifier = modifier) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      val ovalW = size.width * 0.56f
+      val ovalH = size.height * 1.45f
+      val leftX = if (isForward) size.width * 0.58f - (progress * size.width * 0.06f) else -ovalW * 0.28f + (progress * size.width * 0.06f)
+      val topY = (size.height - ovalH) / 2f
+      drawOval(
+        color = ComposeColor.White.copy(alpha = 0.20f * alpha),
+        topLeft = Offset(leftX, topY),
+        size = Size(ovalW, ovalH),
+      )
+    }
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      modifier = Modifier
+        .align(if (isForward) Alignment.CenterEnd else Alignment.CenterStart)
+        .padding(horizontal = 28.dp)
+        .graphicsLayer {
+          this.alpha = alpha
+          translationX = (if (isForward) 1f else -1f) * progress * 10f * density
+        }
+        .testTag(if (isForward) "double_tap_forward_ripple" else "double_tap_rewind_ripple"),
+    ) {
+      if (!isForward) {
+        Icon(
+          imageVector = Icons.Rounded.FastRewind,
+          contentDescription = null,
+          tint = ComposeColor.White,
+          modifier = Modifier.size(26.dp),
+        )
+        Text(
+          text = "10s",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          color = ComposeColor.White,
+        )
+      } else {
+        Text(
+          text = "10s",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          color = ComposeColor.White,
+        )
+        Icon(
+          imageVector = Icons.Rounded.FastForward,
+          contentDescription = null,
+          tint = ComposeColor.White,
+          modifier = Modifier.size(26.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun IsolatedSeekBar(
   exoPlayer: ExoPlayer?,
   watchMode: WatchMode,
@@ -2349,6 +2596,7 @@ private fun IsolatedSeekBar(
   ytDurationMs: Long,
   enabled: Boolean,
   onSeekTo: (Long) -> Unit,
+  onScrubStateChanged: (Boolean) -> Unit = {},
 ) {
   var posMs by remember { mutableLongStateOf(0L) }
   var durMs by remember { mutableLongStateOf(0L) }
@@ -2397,6 +2645,7 @@ private fun IsolatedSeekBar(
       value = fraction,
       onValueChange = {
         if (enabled) {
+          if (!dragging) onScrubStateChanged(true)
           dragging = true
           dragFraction = it
         }
@@ -2407,6 +2656,7 @@ private fun IsolatedSeekBar(
           onSeekTo(clampedMs)
         }
         dragging = false
+        onScrubStateChanged(false)
       },
       enabled = enabled,
       colors = SliderDefaults.colors(

@@ -97,6 +97,8 @@ enum class SyncEventType {
   SMART_RESUME,
   SOUNDBOARD,
   CHAT_SEEN,
+  CHAT_REACT,
+  CHAT_TYPING,
 }
 
 @Immutable
@@ -125,6 +127,9 @@ data class SyncEvent(
   val replyToMsgId: String? = null,
   val replyToSender: String? = null,
   val replyToText: String? = null,
+  val reactionEmoji: String? = null,
+  val isTypingFlag: Boolean = false,
+  val sceneTimestampMs: Long? = null,
 )
 
 enum class MessageStatus {
@@ -145,7 +150,115 @@ data class ChatMessage(
   val replyToMsgId: String? = null,
   val replyToSender: String? = null,
   val replyToText: String? = null,
+  val reactions: Map<String, String> = emptyMap(),
+  val sceneTimestampMs: Long? = null,
 )
+
+/**
+ * Pure-JVM reducer for per-sender chat message reactions (`senderId -> emoji`).
+ * Deterministic across devices and handles add, switch, and toggle-off cleanly.
+ */
+object ChatReactionReducer {
+  fun toggleSelfReaction(
+    currentReactions: Map<String, String>,
+    selfSenderId: String,
+    emoji: String,
+  ): String? {
+    val cleanEmoji = emoji.trim()
+    if (cleanEmoji.isEmpty()) return null
+    return if (currentReactions[selfSenderId] == cleanEmoji) null else cleanEmoji
+  }
+
+  fun applyReaction(
+    messages: List<ChatMessage>,
+    msgId: String,
+    senderId: String,
+    emoji: String?,
+  ): List<ChatMessage> {
+    if (msgId.isBlank() || senderId.isBlank()) return messages
+    var changed = false
+    val cleanEmoji = emoji?.trim()?.takeIf { it.isNotEmpty() }
+    val updated = messages.map { msg ->
+      if (msg.id != msgId) {
+        msg
+      } else {
+        val nextMap = msg.reactions.toMutableMap()
+        val prev = nextMap[senderId]
+        if (cleanEmoji == null) {
+          if (prev != null) {
+            nextMap.remove(senderId)
+            changed = true
+            msg.copy(reactions = nextMap.toMap())
+          } else {
+            msg
+          }
+        } else if (prev != cleanEmoji) {
+          nextMap[senderId] = cleanEmoji
+          changed = true
+          msg.copy(reactions = nextMap.toMap())
+        } else {
+          msg
+        }
+      }
+    }
+    return if (changed) updated else messages
+  }
+
+  /** Groups reactions as ordered (emoji, count) pairs for compact pill display. */
+  fun groupReactions(reactions: Map<String, String>): List<Pair<String, Int>> {
+    if (reactions.isEmpty()) return emptyList()
+    val counts = LinkedHashMap<String, Int>()
+    for (emoji in reactions.values) {
+      if (emoji.isNotBlank()) counts[emoji] = (counts[emoji] ?: 0) + 1
+    }
+    return counts.entries
+      .sortedByDescending { it.value }
+      .map { it.key to it.value }
+  }
+}
+
+/**
+ * Pure-JVM throttle & expiry controller for encrypted CHAT_TYPING packets.
+ * Emits at most once every 2500ms while typing, immediately on stop/send,
+ * and expires stale partner typing pills after 4000ms.
+ */
+class ChatTypingThrottler(
+  private val throttleMs: Long = THROTTLE_MS,
+) {
+  private var lastEmittedTyping: Boolean = false
+  private var lastTrueEmitMs: Long = 0L
+
+  fun reset() {
+    lastEmittedTyping = false
+    lastTrueEmitMs = 0L
+  }
+
+  fun shouldEmit(isTyping: Boolean, nowMs: Long): Boolean {
+    return if (isTyping) {
+      val allowed = !lastEmittedTyping || lastTrueEmitMs <= 0L || (nowMs - lastTrueEmitMs) >= throttleMs
+      if (allowed) {
+        lastEmittedTyping = true
+        lastTrueEmitMs = nowMs
+      }
+      allowed
+    } else {
+      val allowed = lastEmittedTyping
+      lastEmittedTyping = false
+      lastTrueEmitMs = 0L
+      allowed
+    }
+  }
+
+  companion object {
+    const val THROTTLE_MS = 2_500L
+    const val PAUSE_STOP_MS = 3_000L
+    const val PARTNER_EXPIRE_MS = 4_000L
+
+    fun isPartnerExpired(lastUpdateMs: Long, nowMs: Long): Boolean {
+      return lastUpdateMs <= 0L || (nowMs - lastUpdateMs) >= PARTNER_EXPIRE_MS
+    }
+  }
+}
 
 /**
  * Pure-JVM tracker for chat read receipts (SENT -> SEEN), CHAT_SEEN deduplication,

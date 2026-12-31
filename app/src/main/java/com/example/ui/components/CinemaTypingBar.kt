@@ -142,9 +142,12 @@ fun CinemaTypingBar(
 
   fun notifyTypingIfChanged(newText: String) {
     val nowTyping = newText.isNotBlank()
-    if (nowTyping != lastReportedTyping) {
-      lastReportedTyping = nowTyping
-      latestOnTypingChanged(nowTyping)
+    if (nowTyping) {
+      lastReportedTyping = true
+      latestOnTypingChanged(true)
+    } else if (lastReportedTyping) {
+      lastReportedTyping = false
+      latestOnTypingChanged(false)
     }
   }
 
