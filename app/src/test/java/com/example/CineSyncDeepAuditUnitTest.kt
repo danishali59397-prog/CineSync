@@ -98,4 +98,46 @@ class CineSyncDeepAuditUnitTest {
     assertTrue(tracker.shouldAnnouncePresenceChat(RoomPresenceStatus.CONNECTED, nowMs = 15_000L))
     assertTrue(tracker.shouldAnnouncePresenceChat(RoomPresenceStatus.OFFLINE, nowMs = 16_000L, isExplicitLeave = true))
   }
+
+  @Test
+  fun youtubeEmbedConfig_usesNonYoutubeOriginReferrerAndSingleNocookieRetry() {
+    val origin = com.example.player.YouTubeEmbedConfig.APP_ORIGIN
+    assertTrue(origin.startsWith("https://"))
+    assertFalse(origin.contains("youtube.com"))
+    assertEquals("strict-origin-when-cross-origin", com.example.player.YouTubeEmbedConfig.REFERRER_POLICY)
+
+    val primary = com.example.player.YouTubeEmbedConfig.buildEmbedUrl("dQw4w9WgXcQ", useNocookie = false)
+    assertTrue(primary.startsWith("https://www.youtube.com/embed/dQw4w9WgXcQ?"))
+    assertTrue(primary.contains("enablejsapi=1"))
+    assertTrue(primary.contains("controls=0"))
+    assertTrue(primary.contains("origin=https%3A%2F%2Fcinesync.app"))
+
+    val fallback = com.example.player.YouTubeEmbedConfig.buildEmbedUrl(
+      "dQw4w9WgXcQ",
+      useNocookie = true,
+      startSeconds = 42.7,
+      autoplay = true,
+    )
+    assertTrue(fallback.startsWith("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?"))
+    assertTrue(fallback.contains("enablejsapi=1"))
+    assertTrue(fallback.contains("playsinline=1"))
+    assertTrue(fallback.contains("controls=0"))
+    assertTrue(fallback.contains("rel=0"))
+    assertTrue(fallback.contains("origin=https%3A%2F%2Fcinesync.app"))
+    assertTrue(fallback.contains("&start=42"))
+    assertTrue(fallback.contains("&autoplay=1"))
+
+    // Retry ONLY once for 152 and 153; never retry for unrelated errors
+    assertTrue(com.example.player.YouTubeEmbedConfig.shouldRetryWithNocookie(152, alreadyRetried = false))
+    assertTrue(com.example.player.YouTubeEmbedConfig.shouldRetryWithNocookie(153, alreadyRetried = false))
+    assertFalse(com.example.player.YouTubeEmbedConfig.shouldRetryWithNocookie(152, alreadyRetried = true))
+    assertFalse(com.example.player.YouTubeEmbedConfig.shouldRetryWithNocookie(153, alreadyRetried = true))
+    assertFalse(com.example.player.YouTubeEmbedConfig.shouldRetryWithNocookie(100, alreadyRetried = false))
+    assertFalse(com.example.player.YouTubeEmbedConfig.shouldRetryWithNocookie(101, alreadyRetried = false))
+    assertFalse(com.example.player.YouTubeEmbedConfig.shouldRetryWithNocookie(150, alreadyRetried = false))
+
+    val err152 = com.example.cinema.SmartMediaBrain.mapYouTubeError(152)
+    assertTrue(err152.isBlockedEmbed)
+    assertEquals(152, err152.code)
+  }
 }

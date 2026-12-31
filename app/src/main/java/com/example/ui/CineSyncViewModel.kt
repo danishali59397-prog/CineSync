@@ -1834,6 +1834,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun onYouTubeReady() {
+    _youtubeErrorInfo.value = null
     ytHandle.requestPoll()
     val targetMs = pendingSeekOnReadyMs
     val shouldPlay = pendingPlayOnReady
@@ -1872,6 +1873,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
     _isBuffering.value = buffering
     if (stateCode == 1) {
+      _youtubeErrorInfo.value = null
       cancelBufferingHint()
       cancelYouTubeStuckRecovery()
     } else if (buffering) {

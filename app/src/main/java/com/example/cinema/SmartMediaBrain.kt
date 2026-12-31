@@ -70,6 +70,12 @@ object SmartMediaBrain {
       message = "This video failed to play in the embedded player. Tap Change Video to pick another.",
       isBlockedEmbed = true,
     )
+    152, 153 -> YouTubeErrorInfo(
+      code = code,
+      title = "YouTube embed blocked ($code)",
+      message = "YouTube rejected embedded playback for this video even after retrying. Pick another link or open it directly.",
+      isBlockedEmbed = true,
+    )
     else -> YouTubeErrorInfo(
       code = code,
       title = "YouTube playback error ($code)",

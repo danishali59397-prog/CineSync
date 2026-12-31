@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -13,15 +15,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.net.URLEncoder
 
 /**
  * Safe YouTube video ID extractor supporting watch, youtu.be, shorts, live, and embed URLs.
@@ -32,6 +33,39 @@ object YouTubeUrlParser {
 
   fun isSafeDirectUrl(raw: String): Boolean =
     com.example.cinema.SmartMediaBrain.isSafeHttpUrl(raw)
+}
+
+/**
+ * Pure-JVM embed origin, URL builder, and error 152/153 fallback policy.
+ * Base URL and playerVars.origin MUST match a valid non-YouTube HTTPS origin
+ * so YouTube accepts the WebView Referer without throwing error 152.
+ */
+object YouTubeEmbedConfig {
+  const val APP_ORIGIN = "https://cinesync.app"
+  const val REFERRER_POLICY = "strict-origin-when-cross-origin"
+  const val PRIMARY_HOST = "https://www.youtube.com"
+  const val NOCOOKIE_HOST = "https://www.youtube-nocookie.com"
+
+  private val ENCODED_ORIGIN: String = URLEncoder.encode(APP_ORIGIN, "UTF-8")
+
+  fun shouldRetryWithNocookie(errorCode: Int, alreadyRetried: Boolean): Boolean =
+    (errorCode == 152 || errorCode == 153) && !alreadyRetried
+
+  fun buildEmbedUrl(
+    videoId: String,
+    useNocookie: Boolean,
+    startSeconds: Double = 0.0,
+    autoplay: Boolean = false,
+  ): String {
+    val host = if (useNocookie) NOCOOKIE_HOST else PRIMARY_HOST
+    val startParam = if (startSeconds >= 1.0) "&start=${startSeconds.toLong()}" else ""
+    val autoplayParam = if (autoplay) "&autoplay=1" else ""
+    return if (useNocookie) {
+      "$host/embed/$videoId?enablejsapi=1&playsinline=1&controls=0&rel=0&origin=$ENCODED_ORIGIN$startParam$autoplayParam"
+    } else {
+      "$host/embed/$videoId?enablejsapi=1&playsinline=1&controls=0&disablekb=1&fs=0&rel=0&iv_load_policy=3&modestbranding=1&origin=$ENCODED_ORIGIN$startParam$autoplayParam"
+    }
+  }
 }
 
 /**
@@ -83,18 +117,25 @@ class YouTubePlayerHandle {
   internal var webView: WebView? = null
   internal var loadedVideoId: String = ""
   internal var isReady: Boolean = false
+  internal var retriedNocookieForVideoId: String = ""
+  internal var lastKnownPosMs: Long = 0L
+  internal var lastShouldPlay: Boolean = false
   @Volatile internal var knownDurationMs: Long = 0L
 
   fun play() {
+    lastShouldPlay = true
     webView?.post { webView?.evaluateJavascript("csPlay()", null) }
   }
 
   fun pause() {
+    lastShouldPlay = false
     webView?.post { webView?.evaluateJavascript("csPause()", null) }
   }
 
   /** Always converts ms -> seconds, clamps, passes allowSeekAhead = true, and verifies play after 250ms. */
   fun seekTo(positionMs: Long, shouldPlay: Boolean = false, durationMs: Long = knownDurationMs) {
+    lastKnownPosMs = positionMs.coerceAtLeast(0L)
+    lastShouldPlay = shouldPlay
     val js = YouTubeSeekMath.buildSyncSeekJs(positionMs, durationMs, shouldPlay)
     webView?.post { webView?.evaluateJavascript(js, null) }
   }
@@ -105,14 +146,28 @@ class YouTubePlayerHandle {
     if (loadedVideoId == safeId && isReady) {
       // Never reload the same videoId unnecessarily!
       if (clampedStart > 0.0 || shouldPlay) {
+        lastShouldPlay = shouldPlay
         val js = "syncSeek($clampedStart, $shouldPlay)"
         webView?.post { webView?.evaluateJavascript(js, null) }
       }
       return
     }
     loadedVideoId = safeId
+    retriedNocookieForVideoId = ""
+    lastKnownPosMs = (clampedStart * 1000.0).toLong().coerceAtLeast(0L)
+    lastShouldPlay = shouldPlay
     webView?.post {
       webView?.evaluateJavascript("csLoad('$safeId', $clampedStart, $shouldPlay)", null)
+    }
+  }
+
+  internal fun retryWithNocookie(videoId: String, startSeconds: Double, shouldPlay: Boolean) {
+    val safeId = YouTubeUrlParser.extractVideoId(videoId) ?: return
+    retriedNocookieForVideoId = safeId
+    isReady = false
+    val clampedStart = startSeconds.coerceAtLeast(0.0)
+    webView?.post {
+      webView?.evaluateJavascript("csRetryNocookie('$safeId', $clampedStart, $shouldPlay)", null)
     }
   }
 
@@ -123,6 +178,9 @@ class YouTubePlayerHandle {
   fun resetLoadedState() {
     loadedVideoId = ""
     isReady = false
+    retriedNocookieForVideoId = ""
+    lastKnownPosMs = 0L
+    lastShouldPlay = false
     knownDurationMs = 0L
   }
 }
@@ -200,14 +258,26 @@ fun YouTubePlayerHost(
           mediaPlaybackRequiresUserGesture = false
           allowFileAccess = false
           allowContentAccess = false
-          mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+          mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
           cacheMode = WebSettings.LOAD_DEFAULT
+          // Keep standard Android Chrome WebView User-Agent (do NOT override)
+        }
+        // Enable cookies + third-party cookies required by YouTube embedded players
+        runCatching {
+          val cookieManager = CookieManager.getInstance()
+          cookieManager.setAcceptCookie(true)
+          cookieManager.setAcceptThirdPartyCookies(this, true)
         }
         webChromeClient = WebChromeClient()
         webViewClient = object : WebViewClient() {
+          override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            // Keep top-level navigation locked inside the player without blocking iframe embeds
+            return request?.isForMainFrame == true
+          }
+
           @Deprecated("Deprecated in Java")
           override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-            return true // Keep navigation strictly locked inside player
+            return true
           }
         }
         val bridge = YouTubeBridge(
@@ -219,18 +289,30 @@ fun YouTubePlayerHost(
           },
           onState = { code, posMs, durMs ->
             post {
+              if (posMs > 0L) handle.lastKnownPosMs = posMs
               if (durMs > 0L) handle.knownDurationMs = durMs
               val isPlaying = code == 1
               val isBuffering = code == 3
               latestOnState(code, isPlaying, isBuffering, posMs, durMs)
             }
           },
-          onError = { code -> post { latestOnError(code) } },
+          onError = { code ->
+            post {
+              val currentId = handle.loadedVideoId
+              val alreadyRetried = currentId.isNotEmpty() && handle.retriedNocookieForVideoId == currentId
+              if (currentId.isNotEmpty() && YouTubeEmbedConfig.shouldRetryWithNocookie(code, alreadyRetried)) {
+                val resumeSec = YouTubeSeekMath.toSafeSeekSeconds(handle.lastKnownPosMs, handle.knownDurationMs)
+                handle.retryWithNocookie(currentId, resumeSec, handle.lastShouldPlay)
+              } else {
+                latestOnError(code)
+              }
+            }
+          },
         )
         addJavascriptInterface(bridge, "CineSyncYT")
         handle.webView = this
         handle.loadedVideoId = initialVideoId
-        loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "UTF-8", null)
+        loadDataWithBaseURL(YouTubeEmbedConfig.APP_ORIGIN, html, "text/html", "UTF-8", null)
       }
     },
     update = { webView ->
@@ -246,174 +328,245 @@ fun YouTubePlayerHost(
   }
 }
 
-internal fun buildYouTubeEmbedHtml(initialVideoId: String): String = """
-  <!DOCTYPE html>
-  <html>
-  <head>
-    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-    <style>
-      html,body,#player,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden;display:block;}
-    </style>
-  </head>
-  <body>
-    <div id="player"></div>
-    <script>
-      var player = null;
-      var playerReady = false;
-      var pendingVideoId = '$initialVideoId';
-      var pendingStartSec = 0;
-      var pendingShouldPlay = false;
-      var pollTimer = null;
-      var seekVerifyTimer = null;
-      var tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
-      document.head.appendChild(tag);
+internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
+  val safeInitialId = YouTubeUrlParser.extractVideoId(initialVideoId).orEmpty()
+  val initialIframeSrc = if (safeInitialId.isNotEmpty()) {
+    YouTubeEmbedConfig.buildEmbedUrl(safeInitialId, useNocookie = false, startSeconds = 0.0, autoplay = false)
+  } else {
+    ""
+  }
+  val origin = YouTubeEmbedConfig.APP_ORIGIN
+  val refPolicy = YouTubeEmbedConfig.REFERRER_POLICY
+  val primaryHost = YouTubeEmbedConfig.PRIMARY_HOST
+  val nocookieHost = YouTubeEmbedConfig.NOCOOKIE_HOST
 
-      function safeEmitState(stateCode) {
-        try {
-          if (window.CineSyncYT && player) {
-            var cur = player.getCurrentTime ? (player.getCurrentTime() || 0) : 0;
-            var dur = player.getDuration ? (player.getDuration() || 0) : 0;
-            window.CineSyncYT.onPlayerState(stateCode, cur, dur);
+  return """
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+      <meta name="referrer" content="$refPolicy">
+      <style>
+        html,body,#playerHost,#player,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden;display:block;}
+      </style>
+    </head>
+    <body>
+      <div id="playerHost">${
+        if (initialIframeSrc.isNotEmpty()) {
+          """<iframe id="player" src="$initialIframeSrc" referrerpolicy="$refPolicy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen frameborder="0"></iframe>"""
+        } else {
+          """<div id="player"></div>"""
+        }
+      }</div>
+      <script>
+        var player = null;
+        var playerReady = false;
+        var apiReady = false;
+        var pendingVideoId = '$safeInitialId';
+        var pendingStartSec = 0;
+        var pendingShouldPlay = false;
+        var currentUseNocookie = false;
+        var pollTimer = null;
+        var seekVerifyTimer = null;
+        var APP_ORIGIN = '$origin';
+        var ENCODED_ORIGIN = encodeURIComponent(APP_ORIGIN);
+        var PRIMARY_HOST = '$primaryHost';
+        var NOCOOKIE_HOST = '$nocookieHost';
+        var REF_POLICY = '$refPolicy';
+
+        var tag = document.createElement('script');
+        tag.src = 'https://www.youtube.com/iframe_api';
+        document.head.appendChild(tag);
+
+        function safeEmitState(stateCode) {
+          try {
+            if (window.CineSyncYT && player) {
+              var cur = player.getCurrentTime ? (player.getCurrentTime() || 0) : 0;
+              var dur = player.getDuration ? (player.getDuration() || 0) : 0;
+              window.CineSyncYT.onPlayerState(stateCode, cur, dur);
+            }
+          } catch (_) {}
+        }
+
+        function clampSec(rawSec) {
+          var s = Number(rawSec);
+          if (!isFinite(s) || s < 0) s = 0;
+          try {
+            var dur = player && player.getDuration ? (player.getDuration() || 0) : 0;
+            if (dur > 1.0 && s > dur - 1.0) s = dur - 1.0;
+          } catch (_) {}
+          return s;
+        }
+
+        function startPollLoop() {
+          if (pollTimer) clearInterval(pollTimer);
+          pollTimer = setInterval(csPoll, 1000);
+        }
+
+        function buildEmbedSrc(id, useNocookie, startSec, autoplay) {
+          var host = useNocookie ? NOCOOKIE_HOST : PRIMARY_HOST;
+          var startParam = startSec >= 1.0 ? ('&start=' + Math.floor(startSec)) : '';
+          var autoParam = autoplay ? '&autoplay=1' : '';
+          if (useNocookie) {
+            return host + '/embed/' + encodeURIComponent(id) +
+              '?enablejsapi=1&playsinline=1&controls=0&rel=0&origin=' + ENCODED_ORIGIN + startParam + autoParam;
           }
-        } catch (_) {}
-      }
+          return host + '/embed/' + encodeURIComponent(id) +
+            '?enablejsapi=1&playsinline=1&controls=0&disablekb=1&fs=0&rel=0&iv_load_policy=3&modestbranding=1&origin=' +
+            ENCODED_ORIGIN + startParam + autoParam;
+        }
 
-      function clampSec(rawSec) {
-        var s = Number(rawSec);
-        if (!isFinite(s) || s < 0) s = 0;
-        try {
-          var dur = player && player.getDuration ? (player.getDuration() || 0) : 0;
-          if (dur > 1.0 && s > dur - 1.0) s = dur - 1.0;
-        } catch (_) {}
-        return s;
-      }
-
-      function startPollLoop() {
-        if (pollTimer) clearInterval(pollTimer);
-        pollTimer = setInterval(csPoll, 1000);
-      }
-
-      function onYouTubeIframeAPIReady() {
-        player = new YT.Player('player', {
-          width: '100%',
-          height: '100%',
-          videoId: pendingVideoId || undefined,
-          playerVars: {
-            autoplay: 0,
-            playsinline: 1,
-            enablejsapi: 1,
-            controls: 0,
-            disablekb: 1,
-            fs: 0,
-            rel: 0,
-            iv_load_policy: 3,
-            modestbranding: 1,
-            origin: 'https://www.youtube.com'
-          },
-          events: {
-            onReady: function() {
-              playerReady = true;
-              startPollLoop();
-              try {
-                if (pendingVideoId) {
-                  var currentVid = (player.getVideoData && player.getVideoData().video_id) || '';
-                  if (!currentVid || currentVid !== pendingVideoId) {
-                    if (pendingShouldPlay) {
-                      player.loadVideoById({ videoId: pendingVideoId, startSeconds: clampSec(pendingStartSec) });
-                    } else {
-                      player.cueVideoById({ videoId: pendingVideoId, startSeconds: clampSec(pendingStartSec) });
+        function bindYtPlayerToExistingIframe() {
+          if (!apiReady) return;
+          var iframe = document.getElementById('player');
+          if (!iframe || iframe.tagName !== 'IFRAME') return;
+          playerReady = false;
+          try {
+            player = new YT.Player('player', {
+              events: {
+                onReady: function() {
+                  playerReady = true;
+                  startPollLoop();
+                  try {
+                    if (pendingStartSec > 0) {
+                      syncSeek(pendingStartSec, pendingShouldPlay);
+                    } else if (pendingShouldPlay && player.playVideo) {
+                      player.playVideo();
                     }
-                  } else if (pendingStartSec > 0) {
-                    syncSeek(pendingStartSec, pendingShouldPlay);
-                  } else if (pendingShouldPlay) {
-                    player.playVideo();
-                  }
+                    if (window.CineSyncYT) {
+                      window.CineSyncYT.onPlayerReady((player.getDuration && player.getDuration()) || 0);
+                    }
+                  } catch (_) {}
+                },
+                onStateChange: function(e) {
+                  safeEmitState(e.data);
+                },
+                onError: function(e) {
+                  try {
+                    if (window.CineSyncYT) window.CineSyncYT.onPlayerError(e.data || -1);
+                  } catch (_) {}
                 }
-                if (window.CineSyncYT) {
-                  window.CineSyncYT.onPlayerReady(player.getDuration() || 0);
-                }
-              } catch (_) {}
-            },
-            onStateChange: function(e) {
-              safeEmitState(e.data);
-            },
-            onError: function(e) {
-              try {
-                if (window.CineSyncYT) window.CineSyncYT.onPlayerError(e.data || -1);
-              } catch (_) {}
+              }
+            });
+          } catch (_) {}
+        }
+
+        function mountFreshIframe(id, startSec, shouldPlay, useNocookie) {
+          csStopPoll();
+          playerReady = false;
+          if (player && player.destroy) {
+            try { player.destroy(); } catch (_) {}
+          }
+          player = null;
+          pendingVideoId = id;
+          pendingStartSec = startSec || 0;
+          pendingShouldPlay = !!shouldPlay;
+          currentUseNocookie = !!useNocookie;
+
+          var host = document.getElementById('playerHost');
+          if (!host) return;
+          var iframe = document.createElement('iframe');
+          iframe.id = 'player';
+          iframe.setAttribute('referrerpolicy', REF_POLICY);
+          iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen');
+          iframe.setAttribute('allowfullscreen', 'allowfullscreen');
+          iframe.setAttribute('frameborder', '0');
+          iframe.src = buildEmbedSrc(id, currentUseNocookie, pendingStartSec, pendingShouldPlay);
+          host.innerHTML = '';
+          host.appendChild(iframe);
+          bindYtPlayerToExistingIframe();
+        }
+
+        function onYouTubeIframeAPIReady() {
+          apiReady = true;
+          if (pendingVideoId) {
+            var existing = document.getElementById('player');
+            if (existing && existing.tagName === 'IFRAME') {
+              bindYtPlayerToExistingIframe();
+            } else {
+              mountFreshIframe(pendingVideoId, pendingStartSec, pendingShouldPlay, currentUseNocookie);
             }
           }
-        });
-      }
-
-      function csLoad(id, startSec, shouldPlay) {
-        pendingVideoId = id;
-        pendingStartSec = startSec || 0;
-        pendingShouldPlay = !!shouldPlay;
-        if (playerReady && player) {
-          try {
-            var safeStart = clampSec(pendingStartSec);
-            if (pendingShouldPlay && player.loadVideoById) {
-              player.loadVideoById({ videoId: id, startSeconds: safeStart });
-            } else if (player.cueVideoById) {
-              player.cueVideoById({ videoId: id, startSeconds: safeStart });
-            }
-          } catch (_) {}
         }
-      }
 
-      function csPlay() {
-        if (playerReady && player && player.playVideo) {
-          try { player.playVideo(); } catch (_) {}
+        function csLoad(id, startSec, shouldPlay) {
+          pendingVideoId = id;
+          pendingStartSec = startSec || 0;
+          pendingShouldPlay = !!shouldPlay;
+          currentUseNocookie = false;
+          if (playerReady && player && document.getElementById('player')) {
+            try {
+              var safeStart = clampSec(pendingStartSec);
+              if (pendingShouldPlay && player.loadVideoById) {
+                player.loadVideoById({ videoId: id, startSeconds: safeStart });
+                return;
+              } else if (player.cueVideoById) {
+                player.cueVideoById({ videoId: id, startSeconds: safeStart });
+                return;
+              }
+            } catch (_) {}
+          }
+          mountFreshIframe(id, pendingStartSec, pendingShouldPlay, false);
         }
-      }
 
-      function csPause() {
-        if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
-        if (playerReady && player && player.pauseVideo) {
-          try { player.pauseVideo(); } catch (_) {}
+        function csRetryNocookie(id, startSec, shouldPlay) {
+          mountFreshIframe(id, startSec, shouldPlay, true);
         }
-      }
 
-      function syncSeek(sec, shouldPlay) {
-        var target = clampSec(sec);
-        pendingStartSec = target;
-        pendingShouldPlay = !!shouldPlay;
-        if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
-        if (playerReady && player && player.seekTo) {
-          try {
-            player.seekTo(target, true);
-            if (shouldPlay) {
-              seekVerifyTimer = setTimeout(function() {
-                try {
-                  if (player && player.getPlayerState && player.getPlayerState() !== 1) {
-                    player.playVideo();
-                  }
-                } catch (_) {}
-              }, 250);
-            }
-          } catch (_) {}
+        function csPlay() {
+          pendingShouldPlay = true;
+          if (playerReady && player && player.playVideo) {
+            try { player.playVideo(); } catch (_) {}
+          }
         }
-      }
 
-      function csSeek(s) {
-        syncSeek(s, pendingShouldPlay);
-      }
-
-      function csPoll() {
-        if (playerReady && player && player.getPlayerState) {
-          try {
-            safeEmitState(player.getPlayerState());
-          } catch (_) {}
+        function csPause() {
+          pendingShouldPlay = false;
+          if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
+          if (playerReady && player && player.pauseVideo) {
+            try { player.pauseVideo(); } catch (_) {}
+          }
         }
-      }
 
-      function csStopPoll() {
-        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-        if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
-      }
-    </script>
-  </body>
-  </html>
-""".trimIndent()
+        function syncSeek(sec, shouldPlay) {
+          var target = clampSec(sec);
+          pendingStartSec = target;
+          pendingShouldPlay = !!shouldPlay;
+          if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
+          if (playerReady && player && player.seekTo) {
+            try {
+              player.seekTo(target, true);
+              if (shouldPlay) {
+                seekVerifyTimer = setTimeout(function() {
+                  try {
+                    if (player && player.getPlayerState && player.getPlayerState() !== 1) {
+                      player.playVideo();
+                    }
+                  } catch (_) {}
+                }, 250);
+              }
+            } catch (_) {}
+          }
+        }
+
+        function csSeek(s) {
+          syncSeek(s, pendingShouldPlay);
+        }
+
+        function csPoll() {
+          if (playerReady && player && player.getPlayerState) {
+            try {
+              safeEmitState(player.getPlayerState());
+            } catch (_) {}
+          }
+        }
+
+        function csStopPoll() {
+          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
+        }
+      </script>
+    </body>
+    </html>
+  """.trimIndent()
+}
