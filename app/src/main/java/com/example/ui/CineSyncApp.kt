@@ -45,6 +45,7 @@ import com.example.ui.components.AudioEnhancerAndEyeCareSheet
 import com.example.ui.components.AudioTrackSheet
 import com.example.ui.components.IntermissionPickerSheet
 import com.example.ui.components.InviteQrDialog
+import com.example.ui.components.MoreToolsSheet
 import com.example.ui.components.RatingMemorySheet
 import com.example.ui.components.RoomSetupDialog
 import com.example.ui.components.SceneBookmarksSheet
@@ -143,6 +144,11 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val clarityRewindState by viewModel.clarityRewindState.collectAsStateWithLifecycle()
   val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
 
+  // V5 Real-Device Fixes & Presence state
+  val roomPresence by viewModel.roomPresence.collectAsStateWithLifecycle()
+  val hostSuggestedMovieTitle by viewModel.hostSuggestedMovieTitle.collectAsStateWithLifecycle()
+  val showQuickTypeBarRequest by viewModel.showQuickTypeBarRequest.collectAsStateWithLifecycle()
+
   val hasAudioPermission = ContextCompat.checkSelfPermission(
     context,
     Manifest.permission.RECORD_AUDIO,
@@ -167,7 +173,12 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
       runCatching {
         context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
-      viewModel.setPickedMovie(uri.toString(), queryDisplayName(context, uri))
+      val title = queryDisplayName(context, uri)
+      if (activeSession != null) {
+        viewModel.setGuestLocalMovie(uri.toString(), title)
+      } else {
+        viewModel.setPickedMovie(uri.toString(), title)
+      }
     }
   }
 
@@ -225,11 +236,11 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
     }
   }
 
-  LaunchedEffect(isLandscape) {
-    activity?.requestedOrientation = if (isLandscape) {
-      ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-    } else {
-      ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+  LaunchedEffect(isLandscape, activeSession != null) {
+    activity?.requestedOrientation = when {
+      activeSession == null -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+      isLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
   }
 
@@ -252,7 +263,8 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
       dialogs.showInviteQrSheet ||
       dialogs.showScrapbookSheet ||
       dialogs.showPollCreator ||
-      dialogs.showSleepTimerSheet
+      dialogs.showSleepTimerSheet ||
+      dialogs.showMoreToolsSheet
 
     when (
       val action = BackNavigationLogic.resolveBack(
@@ -415,6 +427,14 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         onTriggerClarityRewind = viewModel::triggerSmartClarityRewind,
         onOpenSleepTimer = viewModel::openSleepTimerSheet,
         onSendSpoilerChat = { text, sp -> viewModel.sendChatMessage(text, isSpoiler = sp) },
+        roomPresence = roomPresence,
+        hostSuggestedMovieTitle = hostSuggestedMovieTitle,
+        onChooseLocalMovie = {
+          moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream"))
+        },
+        onOpenMoreTools = viewModel::openMoreToolsSheet,
+        showQuickTypeBarRequest = showQuickTypeBarRequest,
+        onConsumeQuickTypeRequest = viewModel::consumeQuickTypeRequest,
       )
     }
 
@@ -432,7 +452,8 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
       dialogs.showQueueSheet ||
       dialogs.showSyncRadar ||
       dialogs.showScrapbookSheet ||
-      dialogs.showSleepTimerSheet
+      dialogs.showSleepTimerSheet ||
+      dialogs.showMoreToolsSheet
 
     if (showScrim) {
       Box(
@@ -463,8 +484,8 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
-              onConfirm = { code, pin, mode, ref, title, transport, lanIp, policy ->
-                viewModel.startRoom(code, pin, true, false, mode, ref, title, transport, lanIp, policy)
+              onConfirm = { code, mode, ref, title, transport, lanIp, policy ->
+                viewModel.startRoom(code, true, false, mode, ref, title, transport, lanIp, policy)
               },
               onDismiss = viewModel::closeAllOverlays,
             )
@@ -475,13 +496,12 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               pickedMovieTitle = pickedMovieTitle,
               pickedMovieUri = pickedMovieUri,
               initialCode = prefillRoom?.roomCode.orEmpty(),
-              initialPin = prefillRoom?.roomPin.orEmpty(),
               initialLanIp = prefillRoom?.lanHostIp.orEmpty(),
               onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
-              onConfirm = { code, pin, mode, ref, title, transport, lanIp, policy ->
-                viewModel.startRoom(code, pin, false, false, mode, ref, title, transport, lanIp, policy)
+              onConfirm = { code, mode, ref, title, transport, lanIp, policy ->
+                viewModel.startRoom(code, false, false, mode, ref, title, transport, lanIp, policy)
               },
               onDismiss = viewModel::closeAllOverlays,
             )
@@ -494,8 +514,8 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
-              onConfirm = { code, pin, mode, ref, title, transport, lanIp, policy ->
-                viewModel.startRoom(code, pin, true, true, mode, ref, title, transport, lanIp, policy)
+              onConfirm = { code, mode, ref, title, transport, lanIp, policy ->
+                viewModel.startRoom(code, true, true, mode, ref, title, transport, lanIp, policy)
               },
               onDismiss = viewModel::closeAllOverlays,
             )
@@ -609,6 +629,46 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               onSelectMode = viewModel::setSleepTimer,
               onDismiss = viewModel::closeAllOverlays,
             )
+            dialogs.showMoreToolsSheet && activeSession != null -> {
+              val s = activeSession!!
+              MoreToolsSheet(
+                watchMode = s.watchMode,
+                isSolo = s.isSolo,
+                isHost = s.isHost,
+                controlPolicy = s.controlPolicy,
+                canControlPlayback = viewModel.canControlPlayback(),
+                pointerModeEnabled = pointerModeEnabled,
+                cinemaFocusMode = cinemaFocusMode,
+                muteVoiceNotes = muteVoiceNotes,
+                skipIntroSeconds = skipIntroSeconds,
+                nudgeCooldownSec = nudgeCooldownSec,
+                clarityActiveLabel = if (clarityRewindState.active) "${clarityRewindState.remainingSec}s" else "",
+                sleepTimerLabel = if (sleepTimerState.isActive) sleepTimerState.mode.label else "Off",
+                resizeLabel = resizeOption.label,
+                onSkipIntro = viewModel::skipIntroTogether,
+                onClarityRewind = viewModel::triggerSmartClarityRewind,
+                onOpenSleepTimer = viewModel::openSleepTimerSheet,
+                onOpenBookmarks = viewModel::openBookmarksSheet,
+                onOpenQueue = viewModel::openQueueSheet,
+                onTogglePointerMode = viewModel::togglePointerMode,
+                onOpenIntermission = viewModel::openIntermissionPicker,
+                onSendNudge = viewModel::sendNudge,
+                onOpenQrInvite = viewModel::openInviteQrSheet,
+                onOpenAudioEnhancer = viewModel::openAudioEnhancerSheet,
+                onOpenAudioTracks = viewModel::openAudioSheet,
+                onOpenSubtitles = viewModel::openSubtitleSheet,
+                onOpenSyncOffset = viewModel::openOffsetSheet,
+                onCycleResizeMode = viewModel::cycleResizeMode,
+                onTogglePolicy = viewModel::toggleControlPolicy,
+                onToggleFocusMode = viewModel::toggleFocusMode,
+                onToggleMuteVoice = { viewModel.setMuteVoiceNotes(!muteVoiceNotes) },
+                onToggleLock = viewModel::toggleLock,
+                onOpenRating = viewModel::openRatingSheet,
+                onTogglePortraitTheater = viewModel::togglePortraitTheaterMode,
+                onOpenQuickType = viewModel::requestQuickTypeBar,
+                onDismiss = viewModel::closeAllOverlays,
+              )
+            }
           }
         }
       }
@@ -619,7 +679,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
       val s = activeSession!!
       InviteQrDialog(
         roomCode = s.roomCode,
-        roomPin = s.roomPin,
         deepLink = viewModel.buildCurrentRoomDeepLink(),
         onCopyInvite = {
           val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager

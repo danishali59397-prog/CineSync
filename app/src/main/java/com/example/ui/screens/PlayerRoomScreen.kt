@@ -22,52 +22,51 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Brightness6
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Coffee
-import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Replay10
-import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -91,61 +90,58 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import com.example.R
 import com.example.audio.CinemaSubtitleStyle
 import com.example.audio.SubtitleColorChoice
+import com.example.cinema.CinemaSleepTimer
+import com.example.cinema.ClarityRewindState
 import com.example.cinema.IntermissionState
 import com.example.cinema.LivePoll
 import com.example.cinema.PartnerPresence
+import com.example.cinema.QuickRepliesCodec
+import com.example.cinema.SleepTimerState
 import com.example.model.ChatMessage
 import com.example.model.ConnectionState
-import com.example.model.ControlPolicy
 import com.example.model.ReactionParticle
 import com.example.model.RoomSession
 import com.example.model.SyncMetrics
 import com.example.model.VideoResizeOption
 import com.example.model.WatchMode
+import com.example.perf.LowRamPerformanceGuard
 import com.example.player.DualSubtitleEngine
 import com.example.player.SubtitleCue
 import com.example.player.YouTubePlayerHandle
 import com.example.player.YouTubePlayerHost
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.Splitscreen
-import androidx.compose.ui.graphics.Color as ComposeColor
-import com.example.cinema.CinemaSleepTimer
-import com.example.cinema.ClarityRewindState
-import com.example.cinema.QuickRepliesCodec
-import com.example.cinema.SleepTimerState
-import com.example.perf.LowRamPerformanceGuard
+import com.example.sync.PartnerPresenceSnapshot
+import com.example.sync.RoomPresenceStatus
 import com.example.ui.components.ChatBubble
-import com.example.ui.components.CinemaTypingBar
 import com.example.ui.components.ChatCornerToast
 import com.example.ui.components.ChatDrawerOverlay
+import com.example.ui.components.CinemaTypingBar
 import com.example.ui.components.FloatingReactionsLayer
 import com.example.ui.components.IntermissionOverlay
 import com.example.ui.components.LivePollCornerPill
@@ -262,11 +258,38 @@ fun PlayerRoomScreen(
   onTriggerClarityRewind: () -> Unit = {},
   onOpenSleepTimer: () -> Unit = {},
   onSendSpoilerChat: (String, Boolean) -> Unit = { txt, _ -> onSendChat(txt) },
+  // V5 Real-Device Fix Props
+  roomPresence: PartnerPresenceSnapshot = PartnerPresenceSnapshot(),
+  hostSuggestedMovieTitle: String = "",
+  onChooseLocalMovie: () -> Unit = {},
+  onOpenMoreTools: () -> Unit = {},
+  showQuickTypeBarRequest: Boolean = false,
+  onConsumeQuickTypeRequest: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val view = LocalView.current
   val audioManager = remember(context) {
     context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+  }
+
+  // Proper Immersive Mode in Landscape Fullscreen; visible system bars in Portrait
+  LaunchedEffect(isLandscape, inPipMode) {
+    val window = (context as? Activity)?.window ?: return@LaunchedEffect
+    val controller = WindowCompat.getInsetsController(window, view)
+    if (isLandscape && !inPipMode) {
+      controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+  }
+  DisposableEffect(Unit) {
+    onDispose {
+      (context as? Activity)?.window?.let { win ->
+        WindowCompat.getInsetsController(win, view).show(WindowInsetsCompat.Type.systemBars())
+      }
+    }
   }
 
   var hudVisible by remember { mutableStateOf(true) }
@@ -287,7 +310,13 @@ fun PlayerRoomScreen(
     mutableFloatStateOf(if (current in 0f..1f) current else 0.5f)
   }
 
-  // Auto-Dim screen gently after 45s while paused or in intermission; restore on resume/touch
+  LaunchedEffect(showQuickTypeBarRequest) {
+    if (showQuickTypeBarRequest) {
+      showQuickTypeBar = true
+      onConsumeQuickTypeRequest()
+    }
+  }
+
   fun restoreBrightnessIfDimmed() {
     if (isAutoDimmed) {
       (context as? Activity)?.window?.let { win ->
@@ -304,8 +333,7 @@ fun PlayerRoomScreen(
       restoreBrightnessIfDimmed()
     } else {
       delay(45_000L)
-      val activity = context as? Activity
-      activity?.window?.let { win ->
+      (context as? Activity)?.window?.let { win ->
         if (!isAutoDimmed) {
           savedBrightnessBeforeDim = win.attributes.screenBrightness
           val lp = win.attributes
@@ -318,14 +346,12 @@ fun PlayerRoomScreen(
   }
 
   DisposableEffect(Unit) {
-    onDispose {
-      restoreBrightnessIfDimmed()
-    }
+    onDispose { restoreBrightnessIfDimmed() }
   }
 
   LaunchedEffect(hudVisible, isPlaying, showChatDrawer, showQuickTypeBar, isLocked, isRecordingVoice) {
     if (hudVisible && isPlaying && !showChatDrawer && !showQuickTypeBar && !isLocked && !isRecordingVoice) {
-      delay(4000L)
+      delay(4500L)
       hudVisible = false
     }
   }
@@ -358,20 +384,24 @@ fun PlayerRoomScreen(
   }
 
   val letterboxBg = if (turboLiteEnabled) ComposeColor.Black else OledObsidian
+  val needsGuestLocalMovie = !session.isSolo && !session.isHost &&
+    session.watchMode == WatchMode.LOCAL && session.mediaRef.isBlank()
 
-  // 1-Tap Portrait Split-Theater Chat Mode: pinned 16:9 movie frame above live chat & keyboard
-  if (portraitTheaterMode && !inPipMode) {
+  // ---- PORTRAIT VIEW: Clean 16:9 top theater frame (NEVER crops or stretches movie!) ----
+  if (!isLandscape && !inPipMode) {
     val chatListState = rememberLazyListState()
     LaunchedEffect(chatMessages.size) {
       if (chatMessages.isNotEmpty()) {
         chatListState.animateScrollToItem(chatMessages.lastIndex)
       }
     }
+
     Column(
       modifier = modifier
         .fillMaxSize()
         .background(ComposeColor.Black)
-        .windowInsetsPadding(WindowInsets.safeDrawing)
+        .statusBarsPadding()
+        .navigationBarsPadding()
         .pointerInput(Unit) {
           detectTapGestures {
             lastInteractionMs = System.currentTimeMillis()
@@ -379,13 +409,61 @@ fun PlayerRoomScreen(
           }
         },
     ) {
+      // Top Minimal Header Bar (Back + Title + Live Presence Pill + Share + More)
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(ComposeColor(0xFF0B0D14))
+          .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(onClick = onBackClick, modifier = Modifier.testTag("player_back_button")) {
+          Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = session.mediaTitle.ifBlank {
+              if (session.isSolo) "CineSync Theater" else "Room ${session.roomCode}"
+            },
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          LivePartnerStatusPill(
+            isSolo = session.isSolo,
+            roomCode = session.roomCode,
+            presence = roomPresence,
+            onClick = { if (!session.isSolo) onOpenSyncRadar() },
+          )
+        }
+        if (!session.isSolo) {
+          IconButton(onClick = onShareInvite, modifier = Modifier.testTag("share_invite_button")) {
+            Icon(
+              Icons.Rounded.Share,
+              contentDescription = stringResource(R.string.cd_share_invite),
+              tint = SyncCyan,
+            )
+          }
+        }
+        IconButton(onClick = onOpenMoreTools, modifier = Modifier.testTag("more_tools_button")) {
+          Icon(
+            Icons.Rounded.MoreVert,
+            contentDescription = stringResource(R.string.cd_more_tools),
+            tint = MaterialTheme.colorScheme.onBackground,
+          )
+        }
+      }
+
+      // 16:9 Cinema Frame (no cropping, no vertical stretch!)
       Box(
         modifier = Modifier
           .fillMaxWidth()
           .aspectRatio(16f / 9f)
-          .background(ComposeColor.Black),
+          .background(ComposeColor.Black)
+          .onSizeChanged { containerSize = it },
       ) {
-        if (session.watchMode == WatchMode.YOUTUBE) {
+        if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
           YouTubePlayerHost(
             videoId = session.mediaRef,
             handle = ytHandle,
@@ -394,13 +472,65 @@ fun PlayerRoomScreen(
             onError = onYtError,
             modifier = Modifier.fillMaxSize(),
           )
-        } else if (exoPlayer != null) {
+        } else if (session.watchMode != WatchMode.YOUTUBE && exoPlayer != null && session.mediaRef.isNotBlank()) {
           ExoSurfaceViewWithSubtitles(
             player = exoPlayer,
             subtitleStyle = subtitleStyle,
-            modifier = Modifier.fillMaxSize(),
+            resizeOption = resizeOption,
+            modifier = Modifier
+              .fillMaxSize()
+              .then(videoScaleModifier),
           )
+        } else {
+          // Empty state waiting for host link or guest file choice
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(ComposeColor(0xFF0A0C12)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.padding(horizontal = 24.dp),
+            ) {
+              if (needsGuestLocalMovie) {
+                Text(
+                  text = if (roomPresence.isPartnerOnline) "Connected to Host 🟢" else "Room ${session.roomCode}",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = if (roomPresence.isPartnerOnline) LockGreen else WarnAmber,
+                )
+                Text(
+                  text = if (hostSuggestedMovieTitle.isNotBlank()) {
+                    "Pick your copy of “$hostSuggestedMovieTitle”"
+                  } else {
+                    "Pick your downloaded movie to sync"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Button(
+                  onClick = onChooseLocalMovie,
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("guest_choose_movie_button"),
+                ) {
+                  Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Choose Movie")
+                }
+              } else {
+                CircularProgressIndicator(color = SyncCyan, modifier = Modifier.size(28.dp))
+                Text(
+                  text = "Waiting for Host video stream…",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
         }
+
         if (eyeCareDimFraction > 0.01f) {
           Box(
             modifier = Modifier
@@ -408,96 +538,277 @@ fun PlayerRoomScreen(
               .background(ComposeColor(0xFFFFA000).copy(alpha = eyeCareDimFraction * 0.42f)),
           )
         }
-        if (pointerRipples.isNotEmpty()) {
-          ScreenPointerOverlay(ripples = pointerRipples, modifier = Modifier.fillMaxSize())
+
+        if (secondarySubEnabled && secondarySubCues.isNotEmpty() && session.watchMode != WatchMode.YOUTUBE) {
+          DualSubtitleTopOverlay(
+            exoPlayer = exoPlayer,
+            cues = secondarySubCues,
+            delayMs = subtitleStyle.delayMs,
+            sizeSp = secondarySubSizeSp,
+            colorChoice = secondarySubColor,
+            modifier = Modifier
+              .align(Alignment.TopCenter)
+              .padding(top = 8.dp, start = 12.dp, end = 12.dp),
+          )
         }
+
         if (!cinemaFocusMode) {
           FloatingReactionsLayer(particles = reactions, modifier = Modifier.fillMaxSize())
         }
-        // Minimal top controls overlaid cleanly in theater frame
-        Row(
+        if (pointerRipples.isNotEmpty()) {
+          ScreenPointerOverlay(ripples = pointerRipples, modifier = Modifier.fillMaxSize())
+        }
+
+        // Tap gesture layer inside 16:9 frame
+        Box(
           modifier = Modifier
-            .fillMaxWidth()
-            .align(Alignment.TopCenter)
-            .background(Brush.verticalGradient(listOf(ComposeColor.Black.copy(alpha = 0.72f), ComposeColor.Transparent)))
-            .padding(horizontal = 4.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          IconButton(onClick = onBackClick, modifier = Modifier.testTag("split_back_button")) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = ComposeColor.White)
-          }
-          Text(
-            text = session.mediaTitle.ifBlank { "CineSync Theater" },
-            style = MaterialTheme.typography.titleSmall,
-            color = ComposeColor.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            .fillMaxSize()
+            .pointerInput(isLocked, canControlPlayback, pointerModeEnabled, containerSize) {
+              detectTapGestures(
+                onTap = { offset ->
+                  lastInteractionMs = System.currentTimeMillis()
+                  restoreBrightnessIfDimmed()
+                  if (pointerModeEnabled && !isLocked) {
+                    onPointerTap(
+                      offset.x / containerSize.width.coerceAtLeast(1),
+                      offset.y / containerSize.height.coerceAtLeast(1),
+                    )
+                  } else {
+                    hudVisible = !hudVisible
+                  }
+                },
+                onDoubleTap = { offset ->
+                  lastInteractionMs = System.currentTimeMillis()
+                  restoreBrightnessIfDimmed()
+                  if (isLocked || !canControlPlayback || pointerModeEnabled) return@detectTapGestures
+                  if (offset.x < containerSize.width * 0.4f) {
+                    onSeekDelta(-10_000L)
+                    doubleTapFeedback = "−10s"
+                  } else if (offset.x > containerSize.width * 0.6f) {
+                    onSeekDelta(10_000L)
+                    doubleTapFeedback = "+10s"
+                  } else {
+                    onPlayPauseClick()
+                  }
+                },
+              )
+            },
+        )
+
+        if (isBuffering && session.mediaRef.isNotBlank()) {
+          CircularProgressIndicator(
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.align(Alignment.Center).size(32.dp),
           )
-          IconButton(
-            onClick = onTriggerClarityRewind,
-            modifier = Modifier.testTag("split_clarity_rewind_button"),
+        }
+
+        if (doubleTapFeedback.isNotEmpty()) {
+          Surface(
+            color = CinemaScrim,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.align(Alignment.Center),
           ) {
-            Icon(
-              Icons.Rounded.Hearing,
-              contentDescription = stringResource(R.string.cd_clarity_rewind),
-              tint = if (clarityRewindState.active) SyncCyan else ComposeColor.White,
+            Text(
+              text = doubleTapFeedback,
+              style = MaterialTheme.typography.titleMedium,
+              color = ComposeColor.White,
+              modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
-          }
-          IconButton(
-            onClick = onOpenSleepTimer,
-            modifier = Modifier.testTag("split_sleep_timer_button"),
-          ) {
-            Icon(
-              Icons.Rounded.Bedtime,
-              contentDescription = stringResource(R.string.cd_sleep_timer),
-              tint = if (sleepTimerState.isActive) MaterialTheme.colorScheme.primary else ComposeColor.White,
-            )
-          }
-          IconButton(
-            onClick = onTogglePortraitTheater,
-            modifier = Modifier.testTag("exit_split_theater_button"),
-          ) {
-            Icon(Icons.Rounded.Fullscreen, contentDescription = stringResource(R.string.cd_split_theater), tint = MaterialTheme.colorScheme.secondary)
           }
         }
-        // Compact play/seek footer
+
+        // Center essential transport buttons (Play/Pause, ±10s) when HUD visible
+        androidx.compose.animation.AnimatedVisibility(
+          visible = hudVisible && !isLocked && session.mediaRef.isNotBlank(),
+          enter = fadeIn(),
+          exit = fadeOut(),
+          modifier = Modifier.align(Alignment.Center),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+          ) {
+            Surface(
+              onClick = { if (canControlPlayback) onSeekDelta(-10_000L) },
+              color = CinemaScrim,
+              shape = CircleShape,
+              modifier = Modifier.size(48.dp).testTag("rewind_10_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.cd_rewind_10), tint = ComposeColor.White)
+              }
+            }
+            Surface(
+              onClick = { if (canControlPlayback) onPlayPauseClick() },
+              color = CinemaCoral.copy(alpha = if (canControlPlayback) 0.92f else 0.45f),
+              shape = CircleShape,
+              modifier = Modifier.size(58.dp).testTag("play_pause_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                  contentDescription = stringResource(R.string.cd_play_pause),
+                  tint = OledObsidian,
+                  modifier = Modifier.size(34.dp),
+                )
+              }
+            }
+            Surface(
+              onClick = { if (canControlPlayback) onSeekDelta(10_000L) },
+              color = CinemaScrim,
+              shape = CircleShape,
+              modifier = Modifier.size(48.dp).testTag("forward_10_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.cd_forward_10), tint = ComposeColor.White)
+              }
+            }
+          }
+        }
+
+        // Countdown & Intermission overlays inside 16:9 frame
+        if (countdownNumber != null && countdownNumber > 0) {
+          Surface(
+            color = OledObsidian.copy(alpha = 0.86f),
+            border = BorderStroke(2.dp, CinemaCoral),
+            shape = CircleShape,
+            modifier = Modifier.align(Alignment.Center).size(86.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Text("$countdownNumber", style = MaterialTheme.typography.displaySmall, color = CinemaCoral)
+            }
+          }
+        }
+        if (intermissionState.active) {
+          IntermissionOverlay(
+            state = intermissionState,
+            isSolo = session.isSolo,
+            onToggleReady = onMarkIntermissionReady,
+            onResumeNow = onResumeIntermissionNow,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+
+        // Active status banner inside bottom-top of video frame
+        val bannerText = incomingVoiceLabel.ifBlank { partnerStatusPill }
+        if (bannerText.isNotBlank()) {
+          val bannerColor = when {
+            bannerText.contains("joined", ignoreCase = true) -> LockGreen
+            bannerText.contains("left", ignoreCase = true) || bannerText.contains("offline", ignoreCase = true) -> CinemaCoral
+            incomingVoiceLabel.isNotBlank() -> SyncCyan
+            else -> WarnAmber
+          }
+          Surface(
+            color = GlassPillSurface,
+            border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.65f)),
+            shape = RoundedCornerShape(999.dp),
+            modifier = Modifier
+              .align(Alignment.TopCenter)
+              .padding(top = 8.dp),
+          ) {
+            Text(
+              text = bannerText,
+              style = MaterialTheme.typography.labelSmall,
+              color = bannerColor,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            )
+          }
+        }
+      }
+
+      // Clean Seekbar + Bright Rotate/Fullscreen Strip right under the 16:9 frame
+      Surface(
+        color = ComposeColor(0xFF0E111A),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .align(Alignment.BottomCenter)
-            .background(Brush.verticalGradient(listOf(ComposeColor.Transparent, ComposeColor.Black.copy(alpha = 0.75f))))
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          IconButton(
-            onClick = {
-              lastInteractionMs = System.currentTimeMillis()
-              restoreBrightnessIfDimmed()
-              if (canControlPlayback) onPlayPauseClick()
-            },
-            modifier = Modifier.testTag("split_play_pause_button"),
-          ) {
-            Icon(
-              if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-              contentDescription = stringResource(R.string.cd_play_pause),
-              tint = ComposeColor.White,
-            )
-          }
           Box(modifier = Modifier.weight(1f)) {
             IsolatedSeekBar(
               exoPlayer = exoPlayer,
               watchMode = session.watchMode,
               ytPositionMs = ytPositionMs,
               ytDurationMs = ytDurationMs,
-              enabled = canControlPlayback,
+              enabled = canControlPlayback && session.mediaRef.isNotBlank(),
               onSeekTo = onSeekTo,
             )
+          }
+          Spacer(Modifier.width(6.dp))
+          Surface(
+            onClick = onToggleFullscreen,
+            color = SyncCyan,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("fullscreen_button"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(
+                Icons.Rounded.ScreenRotation,
+                contentDescription = stringResource(R.string.cd_fullscreen),
+                tint = OledObsidian,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = "Full",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = OledObsidian,
+              )
+            }
           }
         }
       }
 
-      // Live Chat Feed + Quick Emoji Bar + Typing Bar below movie
+      // Waiting-for-partner invite nudge strip (when alone in room)
+      if (!session.isSolo && !roomPresence.isPartnerOnline) {
+        Surface(
+          color = if (roomPresence.status == RoomPresenceStatus.OFFLINE) {
+            CinemaCoral.copy(alpha = 0.14f)
+          } else {
+            WarnAmber.copy(alpha = 0.12f)
+          },
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = if (roomPresence.status == RoomPresenceStatus.OFFLINE) {
+                "🔴 Partner offline (1/2) • Tap to re-share"
+              } else {
+                "Waiting for partner (1/2) • Code: ${session.roomCode}"
+              },
+              style = MaterialTheme.typography.labelMedium,
+              color = if (roomPresence.status == RoomPresenceStatus.OFFLINE) CinemaCoral else WarnAmber,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+              onClick = onShareInvite,
+              modifier = Modifier.heightIn(min = 48.dp).testTag("share_waiting_invite_button"),
+            ) {
+              Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Share Link")
+            }
+          }
+        }
+      }
+
+      // Live Chat & Quick Reactions below movie in Portrait
       Column(
         modifier = Modifier
           .weight(1f)
@@ -506,12 +817,21 @@ fun PlayerRoomScreen(
           .imePadding(),
       ) {
         if (!session.isSolo) {
+          if (activePoll != null && !cinemaFocusMode) {
+            LivePollCornerPill(
+              poll = activePoll,
+              onVote = onVotePoll,
+              onDismiss = onDismissPoll,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+          }
+
           Row(
             modifier = Modifier
               .fillMaxWidth()
               .horizontalScroll(rememberScrollState())
-              .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+              .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             listOf("😂", "🔥", "❤️", "😱", "👏", "🍿").forEach { emoji ->
@@ -526,39 +846,72 @@ fun PlayerRoomScreen(
                 }
               }
             }
-            if (clarityRewindState.active) {
-              Surface(color = SyncCyan.copy(alpha = 0.2f), shape = RoundedCornerShape(999.dp)) {
-                Text(
-                  text = "Clarity ${clarityRewindState.remainingSec}s",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = SyncCyan,
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
-              }
-            }
-            if (sleepTimerState.isActive) {
-              Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), shape = RoundedCornerShape(999.dp)) {
-                Text(
-                  text = "🌙 ${CinemaSleepTimer.formatRemaining(sleepTimerState)}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            // Hold-to-Talk mic chip in portrait
+            Surface(
+              color = if (isRecordingVoice) CinemaCoral else MaterialTheme.colorScheme.surfaceContainerHigh,
+              border = BorderStroke(1.dp, if (isRecordingVoice) CinemaCoral else SyncCyan),
+              shape = CircleShape,
+              modifier = Modifier
+                .size(48.dp)
+                .pointerInput(Unit) {
+                  detectTapGestures(
+                    onPress = {
+                      onStartVoiceHold()
+                      val released = tryAwaitRelease()
+                      if (released) onStopVoiceSend() else onCancelVoice()
+                    },
+                  )
+                }
+                .testTag("hold_to_talk_mic_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  Icons.Rounded.Mic,
+                  contentDescription = stringResource(R.string.cd_hold_to_talk),
+                  tint = if (isRecordingVoice) OledObsidian else SyncCyan,
                 )
               }
             }
           }
-          LazyColumn(
-            state = chatListState,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxWidth()
-              .padding(horizontal = 10.dp),
-          ) {
-            items(chatMessages, key = { it.id }) { msg ->
-              ChatBubble(msg)
+
+          if (isRecordingVoice) {
+            Text(
+              text = "Recording ${recordingElapsedSec}s / 10s • Release to send",
+              style = MaterialTheme.typography.labelSmall,
+              color = CinemaCoral,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+            )
+          }
+
+          if (chatMessages.isEmpty()) {
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(20.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = "Live E2E encrypted chat.\nTap “Full” above for immersive widescreen cinema.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          } else {
+            LazyColumn(
+              state = chatListState,
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+            ) {
+              items(chatMessages, key = { it.id }) { msg ->
+                ChatBubble(msg)
+              }
             }
           }
+
           CinemaTypingBar(
             draft = quickDraft,
             quickReplies = customQuickReplies,
@@ -587,11 +940,18 @@ fun PlayerRoomScreen(
               .padding(24.dp),
             contentAlignment = Alignment.Center,
           ) {
-            Text(
-              text = "Solo Theater View • Tap fullscreen above to expand",
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              Text(
+                text = "Solo Cinema Mode",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Tap “Full” above for horizontal fullscreen, or ⋮ More Tools for audio enhancer, subtitles & sleep timer.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
           }
         }
       }
@@ -599,14 +959,14 @@ fun PlayerRoomScreen(
     return
   }
 
+  // ---- LANDSCAPE FULLSCREEN / PiP VIEW: True immersive cinema ----
   Box(
     modifier = modifier
       .fillMaxSize()
       .background(letterboxBg)
       .onSizeChanged { containerSize = it },
   ) {
-    // 1. Direct hardware SurfaceView composition (NEVER TextureView!)
-    if (session.watchMode == WatchMode.YOUTUBE) {
+    if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
       YouTubePlayerHost(
         videoId = session.mediaRef,
         handle = ytHandle,
@@ -615,43 +975,49 @@ fun PlayerRoomScreen(
         onError = onYtError,
         modifier = Modifier.fillMaxSize(),
       )
-    } else if (exoPlayer != null) {
+    } else if (session.watchMode != WatchMode.YOUTUBE && exoPlayer != null && session.mediaRef.isNotBlank()) {
       ExoSurfaceViewWithSubtitles(
         player = exoPlayer,
         subtitleStyle = subtitleStyle,
+        resizeOption = resizeOption,
         modifier = Modifier
           .fillMaxSize()
           .then(videoScaleModifier),
       )
     }
 
-    // 1b. Late-Night Warm Eye-Care Overlay (0%–40% subtle amber dim)
     if (eyeCareDimFraction > 0.01f) {
       Box(
         modifier = Modifier
           .fillMaxSize()
-          .background(androidx.compose.ui.graphics.Color(0xFFFFA000).copy(alpha = eyeCareDimFraction * 0.42f)),
+          .background(ComposeColor(0xFFFFA000).copy(alpha = eyeCareDimFraction * 0.42f)),
       )
     }
 
-    // Pure clean video inside Picture-in-Picture mode
     if (inPipMode) return@Box
 
-    // 2. Cinema Gesture Layer
+    // Cinema Gesture Layer
     Box(
       modifier = Modifier
         .fillMaxSize()
-        .pointerInput(isLocked, canControlPlayback, containerSize) {
+        .pointerInput(isLocked, canControlPlayback, pointerModeEnabled, containerSize) {
           detectTapGestures(
-            onTap = {
+            onTap = { offset ->
               lastInteractionMs = System.currentTimeMillis()
               restoreBrightnessIfDimmed()
-              hudVisible = !hudVisible
+              if (pointerModeEnabled && !isLocked) {
+                onPointerTap(
+                  offset.x / containerSize.width.coerceAtLeast(1),
+                  offset.y / containerSize.height.coerceAtLeast(1),
+                )
+              } else {
+                hudVisible = !hudVisible
+              }
             },
             onDoubleTap = { offset ->
               lastInteractionMs = System.currentTimeMillis()
               restoreBrightnessIfDimmed()
-              if (isLocked || !canControlPlayback) return@detectTapGestures
+              if (isLocked || !canControlPlayback || pointerModeEnabled) return@detectTapGestures
               if (offset.x < containerSize.width * 0.4f) {
                 onSeekDelta(-10_000L)
                 doubleTapFeedback = "−10s"
@@ -700,7 +1066,6 @@ fun PlayerRoomScreen(
         },
     )
 
-    // 1c. Dual Subtitle Top Track (isolated lightweight 300ms lookup)
     if (secondarySubEnabled && secondarySubCues.isNotEmpty() && session.watchMode != WatchMode.YOUTUBE) {
       DualSubtitleTopOverlay(
         exoPlayer = exoPlayer,
@@ -710,54 +1075,36 @@ fun PlayerRoomScreen(
         colorChoice = secondarySubColor,
         modifier = Modifier
           .align(Alignment.TopCenter)
-          .windowInsetsPadding(WindowInsets.safeDrawing)
-          .padding(top = if (hudVisible) 66.dp else 18.dp, start = 20.dp, end = 20.dp),
+          .padding(top = if (hudVisible) 64.dp else 16.dp, start = 20.dp, end = 20.dp),
       )
     }
 
-    // 3. Floating Reactions Pool (max 8 recycled slots)
     if (!cinemaFocusMode) {
       FloatingReactionsLayer(particles = reactions, modifier = Modifier.fillMaxSize())
     }
-
-    // 3b. Synced "Look Here!" Laser Pointer Ripples (max 3 concurrent)
     if (pointerRipples.isNotEmpty()) {
       ScreenPointerOverlay(ripples = pointerRipples, modifier = Modifier.fillMaxSize())
     }
 
-    // 3c. Pointer tap capture layer (only intercepts touches when Pointer Mode is active & unlocked)
     if (pointerModeEnabled && !isLocked) {
-      Box(
+      Surface(
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(999.dp),
         modifier = Modifier
-          .fillMaxSize()
-          .pointerInput(containerSize) {
-            detectTapGestures { offset ->
-              val nx = offset.x / containerSize.width.coerceAtLeast(1)
-              val ny = offset.y / containerSize.height.coerceAtLeast(1)
-              onPointerTap(nx, ny)
-            }
-          },
+          .align(Alignment.TopCenter)
+          .padding(top = 56.dp),
       ) {
-        Surface(
-          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
-          shape = RoundedCornerShape(999.dp),
-          modifier = Modifier
-            .align(Alignment.TopCenter)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(top = 60.dp),
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
         ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-          ) {
-            Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
-            Text(
-              text = "Pointer ON • Tap video to point",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onPrimary,
-            )
-          }
+          Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
+          Text(
+            text = "Pointer ON • Tap video to highlight",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimary,
+          )
         }
       }
     }
@@ -769,7 +1116,6 @@ fun PlayerRoomScreen(
       )
     }
 
-    // Double-Tap ±10s Feedback
     AnimatedVisibility(
       visible = doubleTapFeedback.isNotEmpty(),
       enter = fadeIn(),
@@ -780,21 +1126,19 @@ fun PlayerRoomScreen(
         Text(
           text = doubleTapFeedback,
           style = MaterialTheme.typography.headlineSmall,
-          color = MaterialTheme.colorScheme.onBackground,
+          color = ComposeColor.White,
           modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
         )
       }
     }
 
-    // Brightness / Volume Swipe Pill
     AnimatedVisibility(
       visible = gestureHudLabel.isNotEmpty(),
       enter = fadeIn(),
       exit = fadeOut(),
       modifier = Modifier
         .align(Alignment.TopCenter)
-        .windowInsetsPadding(WindowInsets.safeDrawing)
-        .padding(top = 64.dp),
+        .padding(top = 58.dp),
     ) {
       Surface(
         color = GlassPillSurface,
@@ -821,63 +1165,36 @@ fun PlayerRoomScreen(
       }
     }
 
-    // 3-2-1 Sync Countdown
-    AnimatedVisibility(
-      visible = countdownNumber != null && countdownNumber > 0,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier.align(Alignment.Center),
-    ) {
-      Surface(
-        color = OledObsidian.copy(alpha = 0.84f),
-        border = BorderStroke(2.dp, CinemaCoral),
-        shape = CircleShape,
-        modifier = Modifier.size(120.dp),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-              text = "${countdownNumber ?: 3}",
-              style = MaterialTheme.typography.displayLarge.copy(fontSize = 48.sp),
-              color = CinemaCoral,
-            )
-            Text("SYNC PLAY", style = MaterialTheme.typography.labelSmall, color = SyncCyan)
-          }
-        }
-      }
-    }
-
-    // Incoming Voice Note / Partner Status Pill
+    // Active Partner Banner (Join / Leave / Voice / Status)
     val activeBannerText = incomingVoiceLabel.ifBlank { partnerStatusPill }
     if (!session.isSolo && activeBannerText.isNotBlank()) {
-      val bannerColor = if (incomingVoiceLabel.isNotBlank()) SyncCyan else WarnAmber
+      val bannerColor = when {
+        activeBannerText.contains("joined", ignoreCase = true) -> LockGreen
+        activeBannerText.contains("left", ignoreCase = true) || activeBannerText.contains("offline", ignoreCase = true) -> CinemaCoral
+        incomingVoiceLabel.isNotBlank() -> SyncCyan
+        else -> WarnAmber
+      }
       Surface(
         color = GlassPillSurface,
-        border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.65f)),
         shape = RoundedCornerShape(999.dp),
         modifier = Modifier
           .align(Alignment.TopCenter)
-          .windowInsetsPadding(WindowInsets.safeDrawing)
-          .padding(top = 56.dp),
+          .padding(top = 54.dp),
       ) {
-        Row(
+        Text(
+          text = activeBannerText,
+          style = MaterialTheme.typography.labelSmall,
+          color = bannerColor,
           modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          if (incomingVoiceLabel.isNotBlank()) {
-            Icon(Icons.Rounded.Mic, contentDescription = null, tint = SyncCyan, modifier = Modifier.size(14.dp))
-          }
-          Text(text = activeBannerText, style = MaterialTheme.typography.labelSmall, color = bannerColor)
-        }
+        )
       }
     }
 
-    // Live PTT Recording Pulse Indicator
     if (isRecordingVoice) {
       val pulse by rememberInfiniteTransition(label = "micPulse").animateFloat(
         initialValue = 0.9f,
-        targetValue = 1.15f,
+        targetValue = 1.12f,
         animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse),
         label = "pulseScale",
       )
@@ -886,10 +1203,7 @@ fun PlayerRoomScreen(
         shape = RoundedCornerShape(999.dp),
         modifier = Modifier
           .align(Alignment.Center)
-          .graphicsLayer {
-            scaleX = pulse
-            scaleY = pulse
-          },
+          .graphicsLayer { scaleX = pulse; scaleY = pulse },
       ) {
         Row(
           modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -906,7 +1220,6 @@ fun PlayerRoomScreen(
       }
     }
 
-    // Live Mini-Poll Corner Pill (non-intrusive translucent)
     if (!session.isSolo && !cinemaFocusMode && activePoll != null) {
       LivePollCornerPill(
         poll = activePoll,
@@ -914,12 +1227,10 @@ fun PlayerRoomScreen(
         onDismiss = onDismissPoll,
         modifier = Modifier
           .align(Alignment.TopStart)
-          .windowInsetsPadding(WindowInsets.safeDrawing)
-          .padding(start = 14.dp, top = 76.dp),
+          .padding(start = 16.dp, top = 72.dp),
       )
     }
 
-    // Synced Intermission Break Card Overlay
     if (intermissionState.active) {
       IntermissionOverlay(
         state = intermissionState,
@@ -930,15 +1241,34 @@ fun PlayerRoomScreen(
       )
     }
 
-    // Netflix-Style Synced "Next Episode in 10s" Overlay
+    if (countdownNumber != null && countdownNumber > 0) {
+      Surface(
+        color = OledObsidian.copy(alpha = 0.84f),
+        border = BorderStroke(2.dp, CinemaCoral),
+        shape = CircleShape,
+        modifier = Modifier.align(Alignment.Center).size(120.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+              text = "$countdownNumber",
+              style = MaterialTheme.typography.displayLarge.copy(fontSize = 48.sp),
+              color = CinemaCoral,
+            )
+            Text("SYNC PLAY", style = MaterialTheme.typography.labelSmall, color = SyncCyan)
+          }
+        }
+      }
+    }
+
+    // Next Episode Overlay
     AnimatedVisibility(
       visible = nextEpisodeCountdown != null && nextEpisodeCountdown > 0,
       enter = fadeIn(),
       exit = fadeOut(),
       modifier = Modifier
         .align(Alignment.BottomEnd)
-        .windowInsetsPadding(WindowInsets.safeDrawing)
-        .padding(end = 16.dp, bottom = 120.dp),
+        .padding(end = 18.dp, bottom = 92.dp),
     ) {
       Surface(
         color = GlassPillSurface,
@@ -946,7 +1276,7 @@ fun PlayerRoomScreen(
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.testTag("next_episode_card"),
       ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
           Text(
             text = "Next Episode in ${nextEpisodeCountdown ?: 10}s",
             style = MaterialTheme.typography.titleSmall,
@@ -961,37 +1291,34 @@ fun PlayerRoomScreen(
               overflow = TextOverflow.Ellipsis,
             )
           }
-          Spacer(Modifier.height(10.dp))
+          Spacer(Modifier.height(8.dp))
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-              onClick = onCancelNextEpisode,
-              modifier = Modifier.height(48.dp),
-            ) { Text("Cancel") }
+            OutlinedButton(onClick = onCancelNextEpisode, modifier = Modifier.heightIn(min = 48.dp)) {
+              Text("Cancel")
+            }
             Button(
               onClick = onPlayNextEpisodeNow,
               colors = ButtonDefaults.buttonColors(containerColor = SyncCyan),
-              modifier = Modifier.height(48.dp),
+              modifier = Modifier.heightIn(min = 48.dp),
             ) {
-              Text("Play Next Together", color = OledObsidian)
+              Text("Play Next", color = OledObsidian)
             }
           }
         }
       }
     }
 
-    // Chat Corner Preview Toast
     if (!showChatDrawer && !cinemaFocusMode) {
       ChatCornerToast(
         message = latestToastMessage,
         onClick = onToggleChat,
         modifier = Modifier
           .align(Alignment.BottomStart)
-          .windowInsetsPadding(WindowInsets.safeDrawing)
-          .padding(bottom = if (hudVisible) 144.dp else 20.dp),
+          .padding(start = 16.dp, bottom = if (hudVisible) 88.dp else 18.dp),
       )
     }
 
-    // Cinema HUD
+    // ---- DE-CLUTTERED LANDSCAPE HUD ----
     AnimatedVisibility(
       visible = hudVisible,
       enter = fadeIn(),
@@ -999,12 +1326,7 @@ fun PlayerRoomScreen(
       modifier = Modifier.fillMaxSize(),
     ) {
       if (isLocked) {
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp)) {
           Surface(
             onClick = onToggleLock,
             color = GlassPillSurface,
@@ -1022,145 +1344,66 @@ fun PlayerRoomScreen(
         }
       } else {
         Box(modifier = Modifier.fillMaxSize()) {
-          // Top Bar with Tappable Live Sync Health Radar Pill
+          // Essential Top Bar: Back | Title + Live Partner Status Pill | Share Link | More Tools
           Row(
             modifier = Modifier
               .fillMaxWidth()
               .align(Alignment.TopCenter)
               .background(
-                Brush.verticalGradient(
-                  colors = listOf(OledObsidian.copy(alpha = 0.88f), androidx.compose.ui.graphics.Color.Transparent),
-                ),
+                Brush.verticalGradient(listOf(ComposeColor.Black.copy(alpha = 0.85f), ComposeColor.Transparent)),
               )
-              .windowInsetsPadding(WindowInsets.safeDrawing)
-              .padding(horizontal = 6.dp, vertical = 6.dp),
+              .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            IconButton(
-              onClick = onBackClick,
-              modifier = Modifier.testTag("player_back_button"),
-            ) {
-              Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+            IconButton(onClick = onBackClick, modifier = Modifier.testTag("player_back_button")) {
+              Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = ComposeColor.White)
             }
-
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = session.mediaTitle.ifBlank { "CineSync Theater" },
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = ComposeColor.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
-              val statusColor = when (connectionState) {
-                ConnectionState.CONNECTED -> LockGreen
-                ConnectionState.SOLO -> SyncCyan
-                ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> WarnAmber
-                ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.error
-              }
-              Surface(
+              LivePartnerStatusPill(
+                isSolo = session.isSolo,
+                roomCode = session.roomCode,
+                presence = roomPresence,
                 onClick = { if (!session.isSolo) onOpenSyncRadar() },
-                enabled = !session.isSolo,
-                color = statusColor.copy(alpha = 0.14f),
+              )
+            }
+            if (!session.isSolo) {
+              Surface(
+                onClick = onShareInvite,
+                color = GlassPillSurface,
+                border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.55f)),
                 shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.testTag("sync_radar_pill"),
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .testTag("share_invite_button"),
               ) {
                 Row(
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  modifier = Modifier.padding(horizontal = 12.dp),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                  Box(
-                    modifier = Modifier
-                      .size(7.dp)
-                      .background(statusColor, CircleShape),
-                  )
-                  Text(
-                    text = if (session.isSolo) {
-                      "Solo Cinema"
-                    } else {
-                      "${session.roomCode} • ${syncMetrics.rttMs}ms • ${String.format(java.util.Locale.US, "%.2fx", syncMetrics.appliedSpeed)}"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
-                    maxLines = 1,
-                  )
+                  Icon(Icons.Rounded.Share, contentDescription = stringResource(R.string.cd_share_invite), tint = SyncCyan, modifier = Modifier.size(16.dp))
+                  Text("Share", style = MaterialTheme.typography.labelMedium, color = SyncCyan)
                 }
               }
+              Spacer(Modifier.width(4.dp))
             }
-
-            if (canControlPlayback) {
-              IconButton(
-                onClick = onTriggerClarityRewind,
-                modifier = Modifier.testTag("clarity_rewind_button"),
-              ) {
-                Icon(
-                  Icons.Rounded.Hearing,
-                  contentDescription = stringResource(R.string.cd_clarity_rewind),
-                  tint = if (clarityRewindState.active) SyncCyan else MaterialTheme.colorScheme.onBackground,
-                )
-              }
-            }
-            IconButton(
-              onClick = onOpenSleepTimer,
-              modifier = Modifier.testTag("sleep_timer_button"),
-            ) {
-              Icon(
-                Icons.Rounded.Bedtime,
-                contentDescription = stringResource(R.string.cd_sleep_timer),
-                tint = if (sleepTimerState.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
-              )
-            }
-            if (session.watchMode == WatchMode.LOCAL) {
-              IconButton(
-                onClick = onOpenQueueSheet,
-                modifier = Modifier.testTag("series_queue_button"),
-              ) {
-                Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = stringResource(R.string.cd_series_queue), tint = MaterialTheme.colorScheme.secondary)
-              }
-            }
-            IconButton(
-              onClick = onOpenBookmarksSheet,
-              modifier = Modifier.testTag("bookmarks_button"),
-            ) {
-              Icon(Icons.Rounded.BookmarkAdd, contentDescription = stringResource(R.string.cd_bookmark_scene), tint = MaterialTheme.colorScheme.onBackground)
-            }
-            IconButton(
-              onClick = onOpenRatingSheet,
-              modifier = Modifier.testTag("rate_memory_button"),
-            ) {
-              Icon(Icons.Rounded.AutoAwesome, contentDescription = stringResource(R.string.cd_rate_memory), tint = MaterialTheme.colorScheme.primary)
-            }
-            if (!session.isSolo) {
-              IconButton(
-                onClick = onOpenInviteQrSheet,
-                modifier = Modifier.testTag("share_invite_button"),
-              ) {
-                Icon(Icons.Rounded.QrCode2, contentDescription = stringResource(R.string.cd_invite_qr), tint = MaterialTheme.colorScheme.secondary)
-              }
-              IconButton(
-                onClick = onToggleFocusMode,
-                modifier = Modifier.testTag("focus_mode_button"),
-              ) {
-                Icon(
-                  Icons.Rounded.VisibilityOff,
-                  contentDescription = stringResource(R.string.cd_focus_mode),
-                  tint = if (cinemaFocusMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
-                )
-              }
-            }
-            IconButton(
-              onClick = onToggleLock,
-              modifier = Modifier.testTag("lock_screen_button"),
-            ) {
-              Icon(Icons.Rounded.LockOpen, contentDescription = stringResource(R.string.cd_lock_screen))
+            IconButton(onClick = onOpenMoreTools, modifier = Modifier.testTag("more_tools_button")) {
+              Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.cd_more_tools), tint = ComposeColor.White)
             }
           }
 
-          // Center Transport Controls
+          // Center Transport Controls (±10s, Play/Pause)
           Row(
             modifier = Modifier.align(Alignment.Center),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
           ) {
             Surface(
               onClick = { if (canControlPlayback) onSeekDelta(-10_000L) },
@@ -1169,17 +1412,12 @@ fun PlayerRoomScreen(
               modifier = Modifier.size(56.dp).testTag("rewind_10_button"),
             ) {
               Box(contentAlignment = Alignment.Center) {
-                Icon(
-                  Icons.Rounded.Replay10,
-                  contentDescription = stringResource(R.string.cd_rewind_10),
-                  tint = if (canControlPlayback) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(30.dp),
-                )
+                Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.cd_rewind_10), tint = ComposeColor.White, modifier = Modifier.size(30.dp))
               }
             }
             Surface(
               onClick = { if (canControlPlayback) onPlayPauseClick() },
-              color = CinemaCoral.copy(alpha = if (canControlPlayback) 0.92f else 0.45f),
+              color = CinemaCoral.copy(alpha = if (canControlPlayback) 0.94f else 0.45f),
               shape = CircleShape,
               modifier = Modifier.size(72.dp).testTag("play_pause_button"),
             ) {
@@ -1199,299 +1437,109 @@ fun PlayerRoomScreen(
               modifier = Modifier.size(56.dp).testTag("forward_10_button"),
             ) {
               Box(contentAlignment = Alignment.Center) {
-                Icon(
-                  Icons.Rounded.Forward10,
-                  contentDescription = stringResource(R.string.cd_forward_10),
-                  tint = if (canControlPlayback) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(30.dp),
-                )
+                Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.cd_forward_10), tint = ComposeColor.White, modifier = Modifier.size(30.dp))
               }
             }
           }
 
-          // Hold-to-Talk Encrypted Voice Button (Side-Right)
+          // Hold-to-Talk Mic (Side Right)
           if (!session.isSolo && !cinemaFocusMode) {
-            Column(
+            Surface(
+              color = if (isRecordingVoice) CinemaCoral else GlassPillSurface,
+              border = BorderStroke(1.5.dp, if (isRecordingVoice) CinemaCoral else SyncCyan),
+              shape = CircleShape,
               modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(end = 14.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Surface(
-                color = if (isRecordingVoice) CinemaCoral else GlassPillSurface,
-                border = BorderStroke(1.5.dp, if (isRecordingVoice) CinemaCoral else SyncCyan),
-                shape = CircleShape,
-                modifier = Modifier
-                  .size(56.dp)
-                  .pointerInput(Unit) {
-                    detectTapGestures(
-                      onPress = {
-                        onStartVoiceHold()
-                        val released = tryAwaitRelease()
-                        if (released) onStopVoiceSend() else onCancelVoice()
-                      },
-                    )
-                  }
-                  .testTag("hold_to_talk_mic_button"),
-              ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    imageVector = Icons.Rounded.Mic,
-                    contentDescription = stringResource(R.string.cd_hold_to_talk),
-                    tint = if (isRecordingVoice) OledObsidian else SyncCyan,
+                .padding(end = 18.dp)
+                .size(54.dp)
+                .pointerInput(Unit) {
+                  detectTapGestures(
+                    onPress = {
+                      onStartVoiceHold()
+                      val released = tryAwaitRelease()
+                      if (released) onStopVoiceSend() else onCancelVoice()
+                    },
                   )
                 }
-              }
-              IconButton(
-                onClick = onToggleMuteVoiceNotes,
-                modifier = Modifier.testTag("mute_voice_button"),
-              ) {
+                .testTag("hold_to_talk_mic_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
                 Icon(
-                  imageVector = if (muteVoiceNotes) Icons.Rounded.MicOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                  contentDescription = stringResource(R.string.cd_mute_voice_notes),
-                  tint = if (muteVoiceNotes) CinemaCoral else MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(20.dp),
+                  Icons.Rounded.Mic,
+                  contentDescription = stringResource(R.string.cd_hold_to_talk),
+                  tint = if (isRecordingVoice) OledObsidian else SyncCyan,
                 )
               }
             }
           }
 
-          // Bottom Controls
-          Column(
+          // Essential Bottom Bar: Seekbar + Current Time | Chat | Bright Exit Fullscreen / Rotate
+          Row(
             modifier = Modifier
               .fillMaxWidth()
               .align(Alignment.BottomCenter)
               .background(
-                Brush.verticalGradient(
-                  colors = listOf(androidx.compose.ui.graphics.Color.Transparent, OledObsidian.copy(alpha = 0.94f)),
-                ),
+                Brush.verticalGradient(listOf(ComposeColor.Transparent, ComposeColor.Black.copy(alpha = 0.90f))),
               )
-              .windowInsetsPadding(WindowInsets.safeDrawing)
-              .padding(horizontal = 10.dp, vertical = 6.dp),
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            // Skip Intro + Ready Handshake + V3 Fun Controls Row
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 2.dp),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              if (canControlPlayback) {
-                Surface(
-                  onClick = onSkipIntro,
-                  color = GlassPillSurface,
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-                  shape = RoundedCornerShape(999.dp),
-                  modifier = Modifier
-                    .height(48.dp)
-                    .testTag("skip_intro_button"),
-                ) {
-                  Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                  ) {
-                    Icon(Icons.Rounded.FastForward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                    Text("+${skipIntroSeconds}s", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                  }
-                }
-              }
-              if (!session.isSolo) {
-                IconButton(
-                  onClick = onTogglePointerMode,
-                  modifier = Modifier.testTag("pointer_mode_button"),
-                ) {
-                  Icon(
-                    Icons.Rounded.TouchApp,
-                    contentDescription = stringResource(R.string.cd_pointer_mode),
-                    tint = if (pointerModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                IconButton(
-                  onClick = onOpenIntermissionPicker,
-                  modifier = Modifier.testTag("intermission_button"),
-                ) {
-                  Icon(
-                    Icons.Rounded.Coffee,
-                    contentDescription = stringResource(R.string.cd_intermission),
-                    tint = MaterialTheme.colorScheme.secondary,
-                  )
-                }
-                IconButton(
-                  onClick = onSendNudge,
-                  enabled = nudgeCooldownSec <= 0,
-                  modifier = Modifier.testTag("nudge_partner_button"),
-                ) {
-                  Icon(
-                    Icons.Rounded.WavingHand,
-                    contentDescription = stringResource(R.string.cd_nudge_partner),
-                    tint = if (nudgeCooldownSec <= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                  )
-                }
-                // Partner presence aura chip
-                Surface(
-                  color = GlassPillSurface,
-                  shape = RoundedCornerShape(999.dp),
-                  border = BorderStroke(1.dp, LockGreen.copy(alpha = 0.4f)),
-                ) {
-                  Text(
-                    text = "${partnerPresence.emoji} ${partnerPresence.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                  )
-                }
-              }
-              Spacer(Modifier.weight(1f))
-              if (!session.isSolo && (!selfReady || !partnerReady)) {
-                Button(
-                  onClick = onToggleReady,
-                  colors = ButtonDefaults.buttonColors(containerColor = if (selfReady) LockGreen else MaterialTheme.colorScheme.secondary),
-                  modifier = Modifier.height(48.dp).testTag("ready_handshake_button"),
-                ) {
-                  Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondary)
-                  Spacer(Modifier.width(4.dp))
-                  Text(if (selfReady) "Ready ✓" else "Ready", color = MaterialTheme.colorScheme.onSecondary)
-                }
+            Box(modifier = Modifier.weight(1f)) {
+              IsolatedSeekBar(
+                exoPlayer = exoPlayer,
+                watchMode = session.watchMode,
+                ytPositionMs = ytPositionMs,
+                ytDurationMs = ytDurationMs,
+                enabled = canControlPlayback,
+                onSeekTo = onSeekTo,
+              )
+            }
+            if (!session.isSolo && !cinemaFocusMode) {
+              IconButton(
+                onClick = onToggleChat,
+                modifier = Modifier.testTag("toggle_chat_button"),
+              ) {
+                Icon(
+                  Icons.AutoMirrored.Rounded.Chat,
+                  contentDescription = stringResource(R.string.cd_chat),
+                  tint = if (showChatDrawer) CinemaCoral else ComposeColor.White,
+                )
               }
             }
-
-            IsolatedSeekBar(
-              exoPlayer = exoPlayer,
-              watchMode = session.watchMode,
-              ytPositionMs = ytPositionMs,
-              ytDurationMs = ytDurationMs,
-              enabled = canControlPlayback,
-              onSeekTo = onSeekTo,
-            )
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!session.isSolo) {
-                  IconButton(onClick = onOpenOffsetSheet, modifier = Modifier.testTag("sync_offset_button")) {
-                    Icon(Icons.Rounded.Tune, contentDescription = stringResource(R.string.cd_sync_offset), tint = SyncCyan)
-                  }
-                  if (session.isHost) {
-                    Surface(
-                      onClick = onTogglePolicy,
-                      color = GlassPillSurface,
-                      shape = RoundedCornerShape(10.dp),
-                      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                      modifier = Modifier.height(48.dp),
-                    ) {
-                      Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                        Text(
-                          text = if (session.controlPolicy == ControlPolicy.HOST_ONLY) "Host" else "All",
-                          style = MaterialTheme.typography.labelSmall,
-                        )
-                      }
-                    }
-                  }
-                }
-                if (session.watchMode != WatchMode.YOUTUBE) {
-                  IconButton(onClick = onOpenAudioEnhancerSheet, modifier = Modifier.testTag("audio_enhancer_button")) {
-                    Icon(Icons.Rounded.GraphicEq, contentDescription = stringResource(R.string.cd_audio_enhancer), tint = CinemaCoral)
-                  }
-                  IconButton(onClick = onOpenAudioSheet, modifier = Modifier.testTag("audio_track_button")) {
-                    Icon(Icons.Rounded.AudioFile, contentDescription = stringResource(R.string.cd_audio_tracks))
-                  }
-                  IconButton(onClick = onOpenSubtitleSheet, modifier = Modifier.testTag("subtitle_button")) {
-                    Icon(
-                      Icons.Rounded.Subtitles,
-                      contentDescription = stringResource(R.string.cd_subtitles),
-                      tint = if (subtitleStyle.enabled) CinemaCoral else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
-                }
-              }
-
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                if (session.watchMode != WatchMode.YOUTUBE) {
-                  IconButton(onClick = onCycleResizeMode, modifier = Modifier.testTag("resize_mode_button")) {
-                    Icon(Icons.Rounded.AspectRatio, contentDescription = stringResource(R.string.cd_resize_mode))
-                  }
-                }
-                if (!session.isSolo && !cinemaFocusMode) {
-                  IconButton(
-                    onClick = { showQuickTypeBar = !showQuickTypeBar },
-                    modifier = Modifier.testTag("quick_type_toggle_button"),
-                  ) {
-                    Icon(
-                      Icons.Rounded.Keyboard,
-                      contentDescription = stringResource(R.string.cd_chat),
-                      tint = if (showQuickTypeBar) SyncCyan else MaterialTheme.colorScheme.onBackground,
-                    )
-                  }
-                  IconButton(onClick = onTogglePortraitTheater, modifier = Modifier.testTag("split_theater_button")) {
-                    Icon(
-                      Icons.Rounded.Splitscreen,
-                      contentDescription = stringResource(R.string.cd_split_theater),
-                      tint = MaterialTheme.colorScheme.secondary,
-                    )
-                  }
-                  IconButton(onClick = onToggleChat, modifier = Modifier.testTag("toggle_chat_button")) {
-                    Icon(
-                      Icons.AutoMirrored.Rounded.Chat,
-                      contentDescription = stringResource(R.string.cd_chat),
-                      tint = if (showChatDrawer) CinemaCoral else MaterialTheme.colorScheme.onBackground,
-                    )
-                  }
-                }
-                IconButton(onClick = onToggleFullscreen, modifier = Modifier.testTag("fullscreen_button")) {
-                  Icon(
-                    if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                    contentDescription = stringResource(R.string.cd_fullscreen),
-                  )
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // Active V4 Clarity Rewind / Sleep Timer status chips
-    if (clarityRewindState.active || sleepTimerState.isActive) {
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-          .align(Alignment.TopEnd)
-          .windowInsetsPadding(WindowInsets.safeDrawing)
-          .padding(top = 60.dp, end = 12.dp),
-      ) {
-        if (clarityRewindState.active) {
-          Surface(color = SyncCyan.copy(alpha = 0.22f), shape = RoundedCornerShape(999.dp)) {
-            Text(
-              text = "Clarity ${clarityRewindState.remainingSec}s",
-              style = MaterialTheme.typography.labelSmall,
+            Surface(
+              onClick = onToggleFullscreen,
               color = SyncCyan,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-          }
-        }
-        if (sleepTimerState.isActive) {
-          Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), shape = RoundedCornerShape(999.dp)) {
-            Text(
-              text = "🌙 ${CinemaSleepTimer.formatRemaining(sleepTimerState)}",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("fullscreen_button"),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  Icons.Rounded.FullscreenExit,
+                  contentDescription = stringResource(R.string.cd_fullscreen),
+                  tint = OledObsidian,
+                  modifier = Modifier.size(20.dp),
+                )
+                Text(
+                  text = "Portrait",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = OledObsidian,
+                )
+              }
+            }
           }
         }
       }
     }
 
-    // Zero-Flicker Floating Landscape Typing Bar (uses imePadding ONLY on this overlay)
+    // Floating Zero-Flicker Typing Bar in Landscape
     if (showQuickTypeBar && !showChatDrawer && !session.isSolo && !cinemaFocusMode) {
       CinemaTypingBar(
         draft = quickDraft,
@@ -1516,11 +1564,11 @@ fun PlayerRoomScreen(
         modifier = Modifier
           .align(Alignment.BottomCenter)
           .windowInsetsPadding(WindowInsets.safeDrawing)
-          .padding(horizontal = 10.dp, vertical = 8.dp),
+          .padding(horizontal = 12.dp, vertical = 10.dp),
       )
     }
 
-    // Slide-In Chat Drawer
+    // Slide-In Chat Drawer in Landscape
     if (!session.isSolo && !cinemaFocusMode) {
       ChatDrawerOverlay(
         visible = showChatDrawer,
@@ -1541,16 +1589,76 @@ fun PlayerRoomScreen(
 }
 
 @Composable
+private fun LivePartnerStatusPill(
+  isSolo: Boolean,
+  roomCode: String,
+  presence: PartnerPresenceSnapshot,
+  onClick: () -> Unit,
+) {
+  val dotColor = when {
+    isSolo -> SyncCyan
+    presence.status == RoomPresenceStatus.CONNECTED -> LockGreen
+    presence.status == RoomPresenceStatus.OFFLINE -> CinemaCoral
+    else -> WarnAmber
+  }
+  val label = when {
+    isSolo -> "Solo Cinema"
+    presence.status == RoomPresenceStatus.CONNECTED -> {
+      val name = presence.partnerName.ifBlank { "Partner" }
+      "Connected (2/2) • $name"
+    }
+    presence.status == RoomPresenceStatus.OFFLINE -> "Partner offline (1/2)"
+    else -> "Waiting for partner (1/2) • $roomCode"
+  }
+
+  Surface(
+    onClick = onClick,
+    enabled = !isSolo,
+    color = dotColor.copy(alpha = 0.14f),
+    shape = RoundedCornerShape(999.dp),
+    modifier = Modifier.testTag("sync_radar_pill"),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(7.dp)
+          .background(dotColor, CircleShape),
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = dotColor,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
 private fun ExoSurfaceViewWithSubtitles(
   player: ExoPlayer,
   subtitleStyle: CinemaSubtitleStyle,
+  resizeOption: VideoResizeOption,
   modifier: Modifier = Modifier,
 ) {
   var subtitleViewRef by remember { mutableStateOf<SubtitleView?>(null) }
+  var aspectFrameRef by remember { mutableStateOf<AspectRatioFrameLayout?>(null) }
 
   DisposableEffect(player, subtitleStyle.delayMs) {
     val delayMs = subtitleStyle.delayMs.coerceAtLeast(0L)
     val listener = object : Player.Listener {
+      override fun onVideoSizeChanged(videoSize: VideoSize) {
+        if (videoSize.width > 0 && videoSize.height > 0) {
+          val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+          aspectFrameRef?.setAspectRatio(ratio)
+        }
+      }
+
       override fun onCues(cueGroup: CueGroup) {
         val sv = subtitleViewRef ?: return
         if (delayMs > 0L) {
@@ -1561,9 +1669,21 @@ private fun ExoSurfaceViewWithSubtitles(
       }
     }
     player.addListener(listener)
+    val vs = player.videoSize
+    if (vs.width > 0 && vs.height > 0) {
+      aspectFrameRef?.setAspectRatio((vs.width.toFloat() * vs.pixelWidthHeightRatio) / vs.height.toFloat())
+    }
     onDispose {
       player.removeListener(listener)
       player.clearVideoSurface()
+    }
+  }
+
+  LaunchedEffect(resizeOption) {
+    aspectFrameRef?.resizeMode = when (resizeOption) {
+      VideoResizeOption.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+      VideoResizeOption.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+      VideoResizeOption.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
     }
   }
 
@@ -1603,13 +1723,25 @@ private fun ExoSurfaceViewWithSubtitles(
         )
         setBackgroundColor(Color.BLACK)
 
+        val aspectFrame = AspectRatioFrameLayout(ctx).apply {
+          layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            android.view.Gravity.CENTER,
+          )
+          resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+          setAspectRatio(16f / 9f)
+        }
+        aspectFrameRef = aspectFrame
+
         val surfaceView = SurfaceView(ctx).apply {
           layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT,
           )
         }
-        addView(surfaceView)
+        aspectFrame.addView(surfaceView)
+        addView(aspectFrame)
         player.setVideoSurfaceView(surfaceView)
 
         val subtitleView = SubtitleView(ctx).apply {
@@ -1627,7 +1759,8 @@ private fun ExoSurfaceViewWithSubtitles(
       }
     },
     update = { frame ->
-      val sv = frame.getChildAt(0) as? SurfaceView
+      val af = frame.getChildAt(0) as? AspectRatioFrameLayout
+      val sv = af?.getChildAt(0) as? SurfaceView
       if (sv != null) player.setVideoSurfaceView(sv)
     },
   )
@@ -1676,7 +1809,7 @@ private fun IsolatedSeekBar(
     Text(
       text = formatShortTime(if (dragging && displayDur > 0L) (dragFraction * displayDur).toLong() else displayPos),
       style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurface,
+      color = ComposeColor.White,
     )
     Slider(
       value = fraction,
@@ -1703,7 +1836,7 @@ private fun IsolatedSeekBar(
         .testTag("cinema_seekbar"),
     )
     Text(
-      text = formatShortTime(displayDur),
+      text = if (displayDur > 0L) formatShortTime(displayDur) else "00:00",
       style = MaterialTheme.typography.labelSmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -1730,16 +1863,15 @@ private fun DualSubtitleTopOverlay(
   }
   if (activeText.isBlank()) return
   Surface(
-    color = androidx.compose.ui.graphics.Color(0x9906070B),
+    color = ComposeColor(0x9906070B),
     shape = RoundedCornerShape(8.dp),
     modifier = modifier,
   ) {
     Text(
       text = activeText,
-      color = androidx.compose.ui.graphics.Color(colorChoice.argb),
+      color = ComposeColor(colorChoice.argb),
       fontSize = sizeSp.sp,
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
     )
   }
 }
-

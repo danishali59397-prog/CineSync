@@ -8,9 +8,9 @@
     <string name="error_copied">Error details copied to clipboard</string>
 
     <string name="home_create_room">Create Movie Room</string>
-    <string name="home_create_room_desc">Host a private E2E encrypted room with a 6-char code &amp; PIN.</string>
+    <string name="home_create_room_desc">Host a private E2E encrypted room with one 6-char code.</string>
     <string name="home_join_room">Join Room</string>
-    <string name="home_join_room_desc">Enter your partner’s room code &amp; PIN to sync live.</string>
+    <string name="home_join_room_desc">Enter a 6-char room code or tap a WhatsApp invite link.</string>
     <string name="home_solo_watch">Solo Cinema Watch</string>
     <string name="home_solo_watch_desc">Play local movies, YouTube, or HLS links offline.</string>
     <string name="home_recent_rooms">Recent Rooms</string>
@@ -83,4 +83,6 @@
     <string name="cd_spoiler_toggle">Toggle spoiler blur for next message</string>
     <string name="cd_dictate_message">Dictate chat message by voice</string>
     <string name="cd_clean_cache">Clean temporary CineSync cache</string>
+    <string name="cd_more_tools">Open more player tools</string>
+    <string name="cd_choose_movie">Choose your downloaded movie</string>
 </resources>

@@ -177,9 +177,9 @@ class PlaybackSyncController {
   }
 
   companion object {
-    const val DEADZONE_THRESHOLD_MS = 120L
-    const val SPEED_RELEASE_THRESHOLD_MS = 60L
-    const val HARD_SEEK_THRESHOLD_MS = 1500L
+    const val DEADZONE_THRESHOLD_MS = 250L
+    const val SPEED_RELEASE_THRESHOLD_MS = 80L
+    const val HARD_SEEK_THRESHOLD_MS = 2000L
     const val CATCHUP_SPEED = 1.04f
     const val SLOWDOWN_SPEED = 0.96f
     const val NORMAL_SPEED = 1.00f

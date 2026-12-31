@@ -87,15 +87,17 @@ class MainActivity : ComponentActivity() {
 
   override fun onDestroy() {
     runCatching { unregisterReceiver(pipActionReceiver) }
+    if (isFinishing) {
+      viewModel.sendLeaveByeOnDestroy()
+    }
     super.onDestroy()
   }
 
   private fun handleIncomingDeepLink(intent: Intent?) {
     val data = intent?.data ?: return
-    if (data.scheme.equals("cinesync", ignoreCase = true) &&
-      data.host.equals("join", ignoreCase = true)
-    ) {
-      viewModel.handleDeepLinkUri(data.toString())
+    val raw = data.toString()
+    if (com.example.sync.RoomCrypto.parseDeepLink(raw) != null) {
+      viewModel.handleDeepLinkUri(raw)
     }
   }
 

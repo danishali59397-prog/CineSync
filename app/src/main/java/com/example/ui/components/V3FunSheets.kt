@@ -76,7 +76,6 @@ import java.util.Locale
 @Composable
 fun InviteQrDialog(
   roomCode: String,
-  roomPin: String,
   deepLink: String,
   onCopyInvite: () -> Unit,
   onShareInvite: () -> Unit,
@@ -127,28 +126,17 @@ fun InviteQrDialog(
           color = MaterialTheme.colorScheme.surfaceVariant,
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         ) {
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 28.dp, vertical = 10.dp),
           ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-              Text("ROOM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              Text(
-                text = roomCode,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold,
-              )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-              Text("PIN", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              Text(
-                text = roomPin,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.secondary,
-                fontWeight = FontWeight.Bold,
-              )
-            }
+            Text("ROOM CODE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+              text = roomCode,
+              style = MaterialTheme.typography.headlineSmall,
+              color = MaterialTheme.colorScheme.primary,
+              fontWeight = FontWeight.Bold,
+            )
           }
         }
         Spacer(Modifier.height(16.dp))

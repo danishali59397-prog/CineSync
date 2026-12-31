@@ -3,9 +3,9 @@ package com.example.model
 import androidx.compose.runtime.Immutable
 
 enum class WatchMode(val label: String) {
-  LOCAL("Local Movie"),
+  LOCAL("Local"),
   YOUTUBE("YouTube"),
-  DIRECT_URL("Direct Link"),
+  DIRECT_URL("Link"),
 }
 
 enum class TransportMode(val label: String) {
@@ -63,6 +63,11 @@ enum class SyncEventType {
   PRESENCE,
   NUDGE,
   RATING_SHARE,
+  JOIN_HELLO,
+  JOIN_ACK,
+  PRESENCE_BEAT,
+  LEAVE_BYE,
+  ROOM_SYNC_STATE,
 }
 
 @Immutable
@@ -86,6 +91,7 @@ data class SyncEvent(
   val pingOrigMs: Long = 0L,
   val countdownStartAtMs: Long = 0L,
   val note: String = "",
+  val seq: Long = 0L,
 )
 
 @Immutable
@@ -202,6 +208,7 @@ data class ActiveDialogState(
   val showScrapbookSheet: Boolean = false,
   val showPollCreator: Boolean = false,
   val showSleepTimerSheet: Boolean = false,
+  val showMoreToolsSheet: Boolean = false,
 ) {
   val hasBlockingOverlay: Boolean
     get() = showCreateRoom ||
@@ -223,5 +230,6 @@ data class ActiveDialogState(
       showInviteQrSheet ||
       showScrapbookSheet ||
       showPollCreator ||
-      showSleepTimerSheet
+      showSleepTimerSheet ||
+      showMoreToolsSheet
 }

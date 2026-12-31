@@ -57,14 +57,12 @@ fun RoomSetupDialog(
   pickedMovieTitle: String,
   pickedMovieUri: String,
   initialCode: String = "",
-  initialPin: String = "",
   initialLanIp: String = "",
   onPickLocalMovie: () -> Unit,
   onPickMultipleEpisodes: () -> Unit = {},
   onPickSeasonFolder: () -> Unit = {},
   onConfirm: (
     roomCode: String,
-    roomPin: String,
     watchMode: WatchMode,
     mediaRef: String,
     mediaTitle: String,
@@ -79,12 +77,7 @@ fun RoomSetupDialog(
   var controlPolicy by remember { mutableStateOf(ControlPolicy.EVERYONE) }
   var roomCode by remember {
     mutableStateOf(
-      if (isJoin) initialCode else RoomCrypto.generateRoomCode(),
-    )
-  }
-  var roomPin by remember {
-    mutableStateOf(
-      if (isJoin) initialPin else RoomCrypto.generatePin(),
+      if (isJoin) RoomCrypto.normalizeRoomCode(initialCode) else RoomCrypto.generateRoomCode(),
     )
   }
   var linkInput by remember { mutableStateOf("") }
@@ -132,7 +125,7 @@ fun RoomSetupDialog(
       Spacer(Modifier.height(6.dp))
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         WatchMode.entries.forEach { mode ->
           FilterChip(
@@ -141,7 +134,7 @@ fun RoomSetupDialog(
               watchMode = mode
               errorText = ""
             },
-            label = { Text(mode.label, maxLines = 1) },
+            label = { Text(mode.label, maxLines = 1, softWrap = false) },
             leadingIcon = {
               val icon = when (mode) {
                 WatchMode.LOCAL -> Icons.Rounded.Movie
@@ -150,7 +143,9 @@ fun RoomSetupDialog(
               }
               Icon(icon, contentDescription = null)
             },
-            modifier = Modifier.testTag("mode_chip_${mode.name.lowercase()}"),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("mode_chip_${mode.name.lowercase()}"),
           )
         }
       }
@@ -249,15 +244,14 @@ fun RoomSetupDialog(
               invitePaste = raw
               val parsed = RoomCrypto.parseInvite(raw)
               if (parsed != null) {
-                roomCode = parsed.first
-                roomPin = parsed.second
-                if (parsed.third.isNotBlank()) {
-                  lanIp = parsed.third
+                roomCode = parsed.roomCode
+                if (parsed.lanHostIp.isNotBlank()) {
+                  lanIp = parsed.lanHostIp
                   transportMode = TransportMode.LAN_DIRECT
                 }
               }
             },
-            label = { Text("Paste Invite Text (Auto-Fills Code & PIN)") },
+            label = { Text("Paste Invite Link or Code") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -265,40 +259,27 @@ fun RoomSetupDialog(
           Spacer(Modifier.height(10.dp))
         }
 
-        // Room Code + PIN
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          OutlinedTextField(
-            value = roomCode,
-            onValueChange = {
-              roomCode = RoomCrypto.normalizeRoomCode(it)
-              errorText = ""
-            },
-            label = { Text("6-Char Code") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-              .weight(1.2f)
-              .testTag("room_code_input"),
-          )
-          OutlinedTextField(
-            value = roomPin,
-            onValueChange = {
-              roomPin = RoomCrypto.normalizePin(it)
-              errorText = ""
-            },
-            label = { Text("4-Digit PIN") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-              .weight(1f)
-              .testTag("room_pin_input"),
-          )
-        }
+        // Single 6-Character Room Code (Zero PIN!)
+        OutlinedTextField(
+          value = roomCode,
+          onValueChange = {
+            roomCode = RoomCrypto.normalizeRoomCode(it)
+            errorText = ""
+          },
+          label = { Text("6-Char Room Code") },
+          supportingText = {
+            Text(
+              text = "Automatic AES-256-GCM encryption • No PIN needed",
+              style = MaterialTheme.typography.labelSmall,
+            )
+          },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("room_code_input"),
+        )
 
         Spacer(Modifier.height(12.dp))
 
@@ -384,25 +365,23 @@ fun RoomSetupDialog(
             WatchMode.DIRECT_URL -> linkInput.substringAfterLast('/').substringBefore('?').ifBlank { "Direct Stream" }
           }
 
-          if (watchMode == WatchMode.LOCAL && resolvedRef.isBlank()) {
-            errorText = "Please choose a local movie file first."
-            return@Button
-          }
-          if (watchMode == WatchMode.YOUTUBE && resolvedRef.isBlank()) {
-            errorText = "Enter a valid YouTube URL or 11-char video ID."
-            return@Button
-          }
-          if (watchMode == WatchMode.DIRECT_URL && !YouTubeUrlParser.isSafeDirectUrl(resolvedRef)) {
-            errorText = "Enter a valid https:// or http:// stream URL."
-            return@Button
-          }
-          if (!isSolo) {
-            if (roomCode.length != 6) {
-              errorText = "Room code must be 6 characters."
+          if (!isJoin || resolvedRef.isNotBlank() || watchMode != WatchMode.LOCAL) {
+            if (watchMode == WatchMode.LOCAL && resolvedRef.isBlank()) {
+              errorText = "Please choose a local movie file first."
               return@Button
             }
-            if (roomPin.length != 4) {
-              errorText = "Room PIN must be 4 digits."
+            if (watchMode == WatchMode.YOUTUBE && !isJoin && resolvedRef.isBlank()) {
+              errorText = "Enter a valid YouTube URL or 11-char video ID."
+              return@Button
+            }
+            if (watchMode == WatchMode.DIRECT_URL && !isJoin && !YouTubeUrlParser.isSafeDirectUrl(resolvedRef)) {
+              errorText = "Enter a valid https:// or http:// stream URL."
+              return@Button
+            }
+          }
+          if (!isSolo) {
+            if (roomCode.length != RoomCrypto.ROOM_CODE_LENGTH) {
+              errorText = "Room code must be 6 characters."
               return@Button
             }
             if (isJoin && transportMode == TransportMode.LAN_DIRECT && lanIp.trim().isBlank()) {
@@ -413,7 +392,6 @@ fun RoomSetupDialog(
 
           onConfirm(
             roomCode,
-            roomPin,
             watchMode,
             resolvedRef,
             resolvedTitle,

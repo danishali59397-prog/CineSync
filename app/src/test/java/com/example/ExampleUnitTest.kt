@@ -23,13 +23,12 @@ import java.nio.charset.StandardCharsets
 
 class CineSyncCoreUnitTest {
 
-  // 1. RoomCrypto: PBKDF2 + AES-256-GCM + wrong PIN rejection + AAD room binding + invite parsing
+  // 1. RoomCrypto: Single 6-char room code PBKDF2 + AES-256-GCM + AAD room binding + invite parsing
   @Test
-  fun roomCrypto_encryptDecryptRoundTrip_andRejectsWrongPinOrTamper() {
+  fun roomCrypto_encryptDecryptRoundTrip_andRejectsWrongCodeOrTamper() {
     val code = "CS7K9M"
-    val pin = "4829"
-    val key = RoomCrypto.deriveKey(code, pin)
-    val wrongKey = RoomCrypto.deriveKey(code, "9999")
+    val key = RoomCrypto.deriveKey(code)
+    val wrongKey = RoomCrypto.deriveKey("OTHER1")
     val payload = """{"t":"CHAT","tx":"Ready for the plot twist? 🔥"}"""
 
     val env1 = RoomCrypto.encrypt(payload, key, code)
@@ -40,7 +39,7 @@ class CineSyncCoreUnitTest {
     assertEquals(payload, RoomCrypto.decrypt(env1, key, code))
     assertEquals(payload, RoomCrypto.decrypt(env2, key, code))
 
-    // Wrong PIN must fail GCM tag verification
+    // Wrong room key must fail GCM tag verification
     assertNull(RoomCrypto.decrypt(env1, wrongKey, code))
     // Wrong room AAD must fail GCM tag verification
     assertNull(RoomCrypto.decrypt(env1, key, "OTHER1"))
@@ -48,19 +47,17 @@ class CineSyncCoreUnitTest {
     val tampered = env1.dropLast(2) + if (env1.endsWith("AA")) "BB" else "AA"
     assertNull(RoomCrypto.decrypt(tampered, key, code))
 
-    // Topic hashing must be deterministic and not leak PIN or plain code
+    // Topic hashing must be deterministic and not leak plain code
     val topic = RoomCrypto.deriveTopic(code)
     assertTrue(topic.startsWith("cinesync/v1/"))
     assertFalse(topic.contains(code, ignoreCase = true))
-    assertFalse(topic.contains(pin))
 
     // Invite formatting & round-trip parser
-    val invite = RoomCrypto.formatInviteMessage(code, pin, "Interstellar", "Local Movie", "192.168.1.42")
+    val invite = RoomCrypto.formatInviteMessage(code, "Interstellar", "Local", "192.168.1.42")
     val parsed = RoomCrypto.parseInvite(invite)
     assertNotNull(parsed)
-    assertEquals(code, parsed?.first)
-    assertEquals(pin, parsed?.second)
-    assertEquals("192.168.1.42", parsed?.third)
+    assertEquals(code, parsed?.roomCode)
+    assertEquals("192.168.1.42", parsed?.lanHostIp)
   }
 
   @Test
@@ -85,40 +82,40 @@ class CineSyncCoreUnitTest {
     assertEquals(event, decoded)
   }
 
-  // 2. PlaybackSyncController: drift deadzone, soft speed-sync, hysteresis, hard seek, clock & scene offset
+  // 2. PlaybackSyncController: drift deadzone (250ms), soft speed-sync, hysteresis (80ms), hard seek (2000ms)
   @Test
   fun playbackSync_driftZonesAndHysteresis() {
     val ctrl = PlaybackSyncController()
 
-    // < 120ms -> Hold
+    // < 250ms -> Hold
     assertEquals(
       PlaybackSyncController.DriftDecision.Hold,
-      ctrl.evaluateDrift(expectedPosMs = 10_080L, localPosMs = 10_000L),
+      ctrl.evaluateDrift(expectedPosMs = 10_180L, localPosMs = 10_000L),
     )
 
-    // 120ms..1500ms behind -> 1.04x catch-up
-    val behind = ctrl.evaluateDrift(expectedPosMs = 10_400L, localPosMs = 10_000L)
+    // 250ms..2000ms behind -> 1.04x catch-up
+    val behind = ctrl.evaluateDrift(expectedPosMs = 10_500L, localPosMs = 10_000L)
     assertTrue(behind is PlaybackSyncController.DriftDecision.SpeedAdjust)
     assertEquals(1.04f, (behind as PlaybackSyncController.DriftDecision.SpeedAdjust).speed, 0.001f)
 
-    // Still at 90ms (above 60ms release threshold) -> keeps speed-syncing
-    val hysteresisHold = ctrl.evaluateDrift(expectedPosMs = 10_090L, localPosMs = 10_000L)
+    // Still at 120ms (above 80ms release threshold) -> keeps speed-syncing
+    val hysteresisHold = ctrl.evaluateDrift(expectedPosMs = 10_120L, localPosMs = 10_000L)
     assertTrue(hysteresisHold is PlaybackSyncController.DriftDecision.SpeedAdjust)
 
-    // Drops below 60ms -> smoothly returns to 1.00x
-    val release = ctrl.evaluateDrift(expectedPosMs = 10_040L, localPosMs = 10_000L)
+    // Drops below 80ms -> smoothly returns to 1.00x
+    val release = ctrl.evaluateDrift(expectedPosMs = 10_060L, localPosMs = 10_000L)
     assertTrue(release is PlaybackSyncController.DriftDecision.SpeedAdjust)
     assertEquals(1.00f, (release as PlaybackSyncController.DriftDecision.SpeedAdjust).speed, 0.001f)
 
-    // 120ms..1500ms ahead -> 0.96x slow-down
-    val ahead = ctrl.evaluateDrift(expectedPosMs = 10_000L, localPosMs = 10_500L)
+    // 250ms..2000ms ahead -> 0.96x slow-down
+    val ahead = ctrl.evaluateDrift(expectedPosMs = 10_000L, localPosMs = 10_600L)
     assertTrue(ahead is PlaybackSyncController.DriftDecision.SpeedAdjust)
     assertEquals(0.96f, (ahead as PlaybackSyncController.DriftDecision.SpeedAdjust).speed, 0.001f)
 
-    // > 1500ms -> HardSeek
-    val hard = ctrl.evaluateDrift(expectedPosMs = 20_000L, localPosMs = 18_000L)
+    // > 2000ms -> HardSeek
+    val hard = ctrl.evaluateDrift(expectedPosMs = 20_500L, localPosMs = 18_000L)
     assertTrue(hard is PlaybackSyncController.DriftDecision.HardSeek)
-    assertEquals(20_000L, (hard as PlaybackSyncController.DriftDecision.HardSeek).targetPosMs)
+    assertEquals(20_500L, (hard as PlaybackSyncController.DriftDecision.HardSeek).targetPosMs)
   }
 
   @Test

@@ -84,28 +84,26 @@ class CineSyncV2UnitTest {
     assertTrue(upRamp.first() > 0.25f)
   }
 
-  // 3. Deep-link URI & invite text Code + PIN auto-extractor parser
+  // 3. Deep-link URI & invite text single-code auto-extractor parser
   @Test
   fun roomCrypto_parsesDeepLinkAndFormattedInvite() {
-    val deepLink = RoomCrypto.buildJoinDeepLink("AB34CD", "7890", "192.168.1.55")
-    assertEquals("cinesync://join?code=AB34CD&pin=7890&ip=192.168.1.55", deepLink)
+    val deepLink = RoomCrypto.buildJoinDeepLink("AB34CD", "192.168.1.55")
+    assertEquals("cinesync://join?code=AB34CD&ip=192.168.1.55", deepLink)
 
     val parsedLink = RoomCrypto.parseDeepLink(deepLink)
     assertNotNull(parsedLink)
-    assertEquals("AB34CD", parsedLink?.first)
-    assertEquals("7890", parsedLink?.second)
-    assertEquals("192.168.1.55", parsedLink?.third)
+    assertEquals("AB34CD", parsedLink?.roomCode)
+    assertEquals("192.168.1.55", parsedLink?.lanHostIp)
 
-    // Invalid scheme or short pin rejected
-    assertNull(RoomCrypto.parseDeepLink("https://evil.com/join?code=AB34CD&pin=7890"))
-    assertNull(RoomCrypto.parseDeepLink("cinesync://join?code=AB34CD&pin=12"))
+    // Invalid scheme or short code rejected
+    assertNull(RoomCrypto.parseDeepLink("https://evil.com/join?code=AB34CD"))
+    assertNull(RoomCrypto.parseDeepLink("cinesync://join?code=AB3"))
 
-    val invite = RoomCrypto.formatInviteMessage("ZX98QW", "1357", "Dune Part Two", "Local Movie")
+    val invite = RoomCrypto.formatInviteMessage("ZX98QW", "Dune Part Two", "Local")
     val fromInvite = RoomCrypto.parseInvite(invite)
     assertNotNull(fromInvite)
-    assertEquals("ZX98QW", fromInvite?.first)
-    assertEquals("1357", fromInvite?.second)
-    assertEquals("", fromInvite?.third)
+    assertEquals("ZX98QW", fromInvite?.roomCode)
+    assertEquals("", fromInvite?.lanHostIp)
   }
 
   // 4. Shared Bookmark sorting & Watch History serialization (capped at 30 entries)

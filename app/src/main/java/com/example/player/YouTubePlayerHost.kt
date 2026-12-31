@@ -90,6 +90,11 @@ class YouTubePlayerHandle {
     webView?.post { webView?.evaluateJavascript("csSeek($sec)", null) }
   }
 
+  fun loadVideo(videoId: String, startSeconds: Double = 0.0) {
+    val safeId = YouTubeUrlParser.extractVideoId(videoId) ?: return
+    webView?.post { webView?.evaluateJavascript("csLoad('$safeId', ${startSeconds.coerceAtLeast(0.0)})", null) }
+  }
+
   fun setPlaybackRate(rate: Float) {
     val clamped = rate.coerceIn(0.90f, 1.15f)
     webView?.post { webView?.evaluateJavascript("csRate($clamped)", null) }
@@ -114,26 +119,36 @@ fun YouTubePlayerHost(
     YouTubeUrlParser.extractVideoId(videoId) ?: ""
   }
 
-  val html = remember(safeId) {
+  val html = remember {
     """
     <!DOCTYPE html>
     <html>
     <head>
       <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
       <style>
-        html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#06070B;overflow:hidden;}
+        html,body,#player,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden;display:block;}
       </style>
     </head>
     <body>
       <div id="player"></div>
       <script>
         var player = null;
+        var playerReady = false;
+        var pendingVideoId = '$safeId';
+        var pendingStartSec = 0;
+        var pollTimer = null;
         var tag = document.createElement('script');
         tag.src = 'https://www.youtube.com/iframe_api';
         document.head.appendChild(tag);
+        function startPollLoop() {
+          if (pollTimer) clearInterval(pollTimer);
+          pollTimer = setInterval(csPoll, 1000);
+        }
         function onYouTubeIframeAPIReady() {
           player = new YT.Player('player', {
-            videoId: '$safeId',
+            width: '100%',
+            height: '100%',
+            videoId: pendingVideoId || undefined,
             playerVars: {
               autoplay: 0,
               controls: 0,
@@ -145,6 +160,11 @@ fun YouTubePlayerHost(
             },
             events: {
               onReady: function() {
+                playerReady = true;
+                startPollLoop();
+                if (pendingVideoId && (!player.getVideoData || !player.getVideoData().video_id)) {
+                  player.loadVideoById({ videoId: pendingVideoId, startSeconds: pendingStartSec });
+                }
                 if (window.CineSyncYT) {
                   window.CineSyncYT.onPlayerReady(player.getDuration() || 0);
                 }
@@ -162,14 +182,28 @@ fun YouTubePlayerHost(
             }
           });
         }
-        function csPlay() { if (player && player.playVideo) player.playVideo(); }
-        function csPause() { if (player && player.pauseVideo) player.pauseVideo(); }
-        function csSeek(s) { if (player && player.seekTo) player.seekTo(s, true); }
-        function csRate(r) { if (player && player.setPlaybackRate) player.setPlaybackRate(r); }
-        function csPoll() {
-          if (player && player.getPlayerState && window.CineSyncYT) {
-            window.CineSyncYT.onPlayerState(player.getPlayerState(), player.getCurrentTime() || 0, player.getDuration() || 0);
+        function csLoad(id, startSec) {
+          pendingVideoId = id;
+          pendingStartSec = startSec || 0;
+          if (playerReady && player && player.loadVideoById) {
+            player.loadVideoById({ videoId: id, startSeconds: pendingStartSec });
           }
+        }
+        function csPlay() { if (playerReady && player && player.playVideo) player.playVideo(); }
+        function csPause() { if (playerReady && player && player.pauseVideo) player.pauseVideo(); }
+        function csSeek(s) { if (playerReady && player && player.seekTo) player.seekTo(s, true); }
+        function csRate(r) { if (playerReady && player && player.setPlaybackRate) player.setPlaybackRate(r); }
+        function csPoll() {
+          if (playerReady && player && player.getPlayerState && window.CineSyncYT) {
+            window.CineSyncYT.onPlayerState(
+              player.getPlayerState(),
+              player.getCurrentTime() || 0,
+              player.getDuration() || 0
+            );
+          }
+        }
+        function csStopPoll() {
+          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         }
       </script>
     </body>
@@ -180,6 +214,7 @@ fun YouTubePlayerHost(
   DisposableEffect(Unit) {
     onDispose {
       handle.webView?.apply {
+        evaluateJavascript("csStopPoll()", null)
         stopLoading()
         removeJavascriptInterface("CineSyncYT")
         destroy()
@@ -234,6 +269,8 @@ fun YouTubePlayerHost(
   )
 
   LaunchedEffect(safeId) {
-    // Video loaded cleanly via remembered HTML
+    if (safeId.isNotEmpty()) {
+      handle.loadVideo(safeId, 0.0)
+    }
   }
 }

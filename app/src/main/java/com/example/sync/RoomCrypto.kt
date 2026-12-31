@@ -9,22 +9,32 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+data class ParsedInvite(
+  val roomCode: String,
+  val lanHostIp: String = "",
+)
+
 /**
- * End-to-End Room Encryption for CineSync.
- * - Derives a 256-bit AES key via PBKDF2WithHmacSHA256 from normalized RoomCode + RoomPIN.
- * - Encrypts every payload using AES/GCM/NoPadding with a random 12-byte IV per packet.
- * - Binds the room topic/code as AAD so packets cannot be replayed across rooms.
+ * End-to-End Room Encryption for CineSync — Single 6-Character Room Code (Zero PIN!).
+ * - Derives topic hash via SHA-256("cinesync-topic:" + roomCode).
+ * - Derives a 256-bit AES key via PBKDF2WithHmacSHA256("cinesync-key:" + roomCode).
+ * - Encrypts every payload using AES/GCM/NoPadding with a random 12-byte IV per packet
+ *   and binds normalized roomCode as AAD so packets cannot be replayed across rooms.
  * - Uses pure-Kotlin RFC 4648 Base64 so it works on API 24+ and pure-JVM unit tests.
  */
 object RoomCrypto {
   private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-  private const val ROOM_CODE_LENGTH = 6
-  private const val PIN_LENGTH = 4
+  const val ROOM_CODE_LENGTH = 6
   private const val PBKDF2_ITERATIONS = 100_000
   private const val KEY_LENGTH_BITS = 256
   private const val GCM_IV_BYTES = 12
   private const val GCM_TAG_BITS = 128
 
+  const val INVITE_HTTPS_HOST = "danishali59397-prog.github.io"
+  const val INVITE_HTTPS_PATH = "/CineSync/join.html"
+  const val INVITE_HTTPS_BASE = "https://$INVITE_HTTPS_HOST$INVITE_HTTPS_PATH"
+
+  private val IPV4_REGEX = Regex("""^(?:\d{1,3}\.){3}\d{1,3}$""")
   private val secureRandom = SecureRandom()
 
   fun generateRoomCode(): String = buildString(ROOM_CODE_LENGTH) {
@@ -33,34 +43,24 @@ object RoomCrypto {
     }
   }
 
-  fun generatePin(): String = buildString(PIN_LENGTH) {
-    repeat(PIN_LENGTH) {
-      append(secureRandom.nextInt(10))
-    }
-  }
-
   fun normalizeRoomCode(raw: String): String =
     raw.uppercase().filter { it.isLetterOrDigit() }.take(ROOM_CODE_LENGTH)
 
-  fun normalizePin(raw: String): String =
-    raw.filter { it.isDigit() }.take(PIN_LENGTH)
-
   /**
-   * Computes a non-reversible topic hash so brokers never see the actual Room PIN or plain code.
+   * Computes a non-reversible topic hash so brokers never see the plain room code.
    */
   fun deriveTopic(roomCode: String): String {
     val norm = normalizeRoomCode(roomCode)
     val digest = MessageDigest.getInstance("SHA-256")
-      .digest("cinesync-topic-v1:$norm".toByteArray(StandardCharsets.UTF_8))
+      .digest("cinesync-topic:$norm".toByteArray(StandardCharsets.UTF_8))
     val shortHex = digest.take(12).joinToString("") { "%02x".format(it) }
     return "cinesync/v1/$shortHex"
   }
 
-  fun deriveKey(roomCode: String, pin: String): SecretKeySpec {
+  fun deriveKey(roomCode: String): SecretKeySpec {
     val normCode = normalizeRoomCode(roomCode)
-    val normPin = normalizePin(pin)
-    val password = "$normCode:$normPin".toCharArray()
-    val salt = "CineSync-E2E-v1:$normCode".toByteArray(StandardCharsets.UTF_8)
+    val password = "cinesync-key:$normCode".toCharArray()
+    val salt = "CineSync-E2E-v2:$normCode".toByteArray(StandardCharsets.UTF_8)
     val spec = PBEKeySpec(password, salt, PBKDF2_ITERATIONS, KEY_LENGTH_BITS)
     val keyBytes = try {
       SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
@@ -89,7 +89,7 @@ object RoomCrypto {
 
   /**
    * Decrypts Base64( IV[12] || Ciphertext+GCMTag[16] ).
-   * Returns null if PIN/key is wrong, payload is tampered, or AAD mismatches.
+   * Returns null if key is wrong, payload is tampered, or AAD mismatches.
    */
   fun decrypt(envelopeBase64: String, key: SecretKeySpec, roomCode: String): String? {
     return try {
@@ -107,71 +107,104 @@ object RoomCrypto {
     }
   }
 
-  fun buildJoinDeepLink(roomCode: String, pin: String, lanHostIp: String = ""): String = buildString {
-    append("cinesync://join?code=").append(normalizeRoomCode(roomCode))
-    append("&pin=").append(normalizePin(pin))
+  /**
+   * Clickable HTTPS invite link for WhatsApp / Telegram / SMS / Camera QR scanners.
+   */
+  fun buildHttpsInviteLink(roomCode: String, lanHostIp: String = ""): String = buildString {
+    append(INVITE_HTTPS_BASE).append("?code=").append(normalizeRoomCode(roomCode))
     val cleanIp = lanHostIp.trim()
     if (cleanIp.isNotEmpty() && IPV4_REGEX.matches(cleanIp)) {
       append("&ip=").append(cleanIp)
     }
   }
 
-  private val IPV4_REGEX = Regex("""^(?:\d{1,3}\.){3}\d{1,3}$""")
+  /**
+   * Custom scheme deep link used by GitHub Pages redirector and direct Android intents.
+   */
+  fun buildJoinDeepLink(roomCode: String, lanHostIp: String = ""): String = buildString {
+    append("cinesync://join?code=").append(normalizeRoomCode(roomCode))
+    val cleanIp = lanHostIp.trim()
+    if (cleanIp.isNotEmpty() && IPV4_REGEX.matches(cleanIp)) {
+      append("&ip=").append(cleanIp)
+    }
+  }
 
   fun formatInviteMessage(
     roomCode: String,
-    pin: String,
     title: String,
     modeLabel: String,
     lanHostIp: String = "",
   ): String = buildString {
+    val norm = normalizeRoomCode(roomCode)
     append("Join my CineSync Movie Room!\n")
     if (title.isNotBlank()) append("Movie: $title ($modeLabel)\n")
-    append("Room Code: ${normalizeRoomCode(roomCode)}\n")
-    append("Room PIN: ${normalizePin(pin)}")
-    if (lanHostIp.isNotBlank()) {
-      append("\nLAN Host IP: $lanHostIp")
+    append("Tap to Join: ").append(buildHttpsInviteLink(norm, lanHostIp)).append('\n')
+    append("Room Code: ").append(norm)
+    if (lanHostIp.isNotBlank() && IPV4_REGEX.matches(lanHostIp.trim())) {
+      append("\nLAN Host IP: ").append(lanHostIp.trim())
     }
-    append("\nTap to Join: ").append(buildJoinDeepLink(roomCode, pin, lanHostIp))
     append("\nEnd-to-End Encrypted • Zero Lag")
   }
 
   /**
-   * Parses a cinesync://join?code=XXXXXX&pin=YYYY[&ip=1.2.3.4] URI strictly.
-   * Returns Triple(normalizedCode, normalizedPin, optionalLanIp) or null if invalid.
+   * Strictly parses EITHER:
+   *  - cinesync://join?code=XXXXXX[&ip=1.2.3.4]
+   *  - https://danishali59397-prog.github.io/CineSync(/join.html)?code=XXXXXX[&ip=1.2.3.4]
+   * Rejects any untrusted host, scheme, or invalid room code.
    */
-  fun parseDeepLink(rawUri: String): Triple<String, String, String>? {
+  fun parseDeepLink(rawUri: String): ParsedInvite? {
     val trimmed = rawUri.trim()
-    if (!trimmed.startsWith("cinesync://join", ignoreCase = true)) return null
-    val query = trimmed.substringAfter('?', "")
+    val isCustomScheme = trimmed.startsWith("cinesync://join", ignoreCase = true)
+    val isTrustedHttps = trimmed.startsWith("https://$INVITE_HTTPS_HOST/CineSync", ignoreCase = true)
+    if (!isCustomScheme && !isTrustedHttps) return null
+
+    // Guard against host spoofing such as https://danishali59397-prog.github.io.evil.com/...
+    if (isTrustedHttps) {
+      val afterScheme = trimmed.substringAfter("://")
+      val host = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+      if (!host.equals(INVITE_HTTPS_HOST, ignoreCase = true)) return null
+    }
+
+    val query = trimmed.substringAfter('?', "").substringBefore('#')
     if (query.isEmpty()) return null
     val params = query.split('&').mapNotNull { pair ->
       val idx = pair.indexOf('=')
       if (idx <= 0) return@mapNotNull null
       pair.substring(0, idx).lowercase() to pair.substring(idx + 1)
     }.toMap()
+
     val code = normalizeRoomCode(params["code"].orEmpty())
-    val pin = normalizePin(params["pin"].orEmpty())
+    if (code.length != ROOM_CODE_LENGTH) return null
     val ip = params["ip"].orEmpty().trim().takeIf { IPV4_REGEX.matches(it) }.orEmpty()
-    if (code.length != ROOM_CODE_LENGTH || pin.length != PIN_LENGTH) return null
-    return Triple(code, pin, ip)
+    return ParsedInvite(roomCode = code, lanHostIp = ip)
   }
 
-  fun parseInvite(text: String): Triple<String, String, String>? {
-    parseDeepLink(text)?.let { return it }
-    val embeddedLink = Regex("""cinesync://join\?[^\s]+""", RegexOption.IGNORE_CASE).find(text)
-    if (embeddedLink != null) {
-      parseDeepLink(embeddedLink.value)?.let { return it }
+  fun parseInvite(text: String): ParsedInvite? {
+    val trimmed = text.trim()
+    parseDeepLink(trimmed)?.let { return it }
+
+    val httpsMatch = Regex("""https://danishali59397-prog\.github\.io/CineSync[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(trimmed)
+    if (httpsMatch != null) {
+      parseDeepLink(httpsMatch.value)?.let { return it }
     }
-    val codeMatch = Regex("""(?:Code[:\s]+)([A-Z0-9]{6})""", RegexOption.IGNORE_CASE).find(text)
-    val pinMatch = Regex("""(?:PIN[:\s]+)([0-9]{4})""", RegexOption.IGNORE_CASE).find(text)
-    val ipMatch = Regex("""(?:IP[:\s]+)([0-9]{1,3}(?:\.[0-9]{1,3}){3})""", RegexOption.IGNORE_CASE).find(text)
-    if (codeMatch != null && pinMatch != null) {
+
+    val customMatch = Regex("""cinesync://join\?[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(trimmed)
+    if (customMatch != null) {
+      parseDeepLink(customMatch.value)?.let { return it }
+    }
+
+    val codeMatch = Regex("""(?:Code[:\s]+)([A-Z0-9]{6})""", RegexOption.IGNORE_CASE).find(trimmed)
+    val ipMatch = Regex("""(?:IP[:\s]+)([0-9]{1,3}(?:\.[0-9]{1,3}){3})""", RegexOption.IGNORE_CASE).find(trimmed)
+    if (codeMatch != null) {
       val code = normalizeRoomCode(codeMatch.groupValues[1])
-      val pin = normalizePin(pinMatch.groupValues[1])
-      if (code.length == ROOM_CODE_LENGTH && pin.length == PIN_LENGTH) {
-        return Triple(code, pin, ipMatch?.groupValues?.get(1).orEmpty())
+      if (code.length == ROOM_CODE_LENGTH) {
+        return ParsedInvite(roomCode = code, lanHostIp = ipMatch?.groupValues?.get(1).orEmpty())
       }
+    }
+
+    val bare = trimmed.uppercase()
+    if (bare.length == ROOM_CODE_LENGTH && bare.all { it.isLetterOrDigit() }) {
+      return ParsedInvite(roomCode = bare)
     }
     return null
   }

@@ -32,6 +32,7 @@ object SyncJson {
     appendLong("po", event.pingOrigMs)
     appendLong("cd", event.countdownStartAtMs)
     appendField("nt", event.note)
+    appendLong("sq", event.seq)
     append('}')
   }
 
@@ -63,6 +64,7 @@ object SyncJson {
       pingOrigMs = map.long("po"),
       countdownStartAtMs = map.long("cd"),
       note = map.string("nt"),
+      seq = map.long("sq"),
     )
   }
 
