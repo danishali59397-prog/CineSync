@@ -44,6 +44,12 @@ class CineSyncPrefs(private val context: Context) {
   private val keyMemories = stringPreferencesKey("watch_memories_v3")
   private val keyTurboLiteMode = stringPreferencesKey("turbo_lite_mode_v4")
   private val keyQuickReplies = stringPreferencesKey("custom_quick_replies_v4")
+  private val keySlowNetAntiBuffer = booleanPreferencesKey("slow_net_anti_buffer_v5")
+  private val keySoundboardMuted = booleanPreferencesKey("soundboard_muted_v5")
+  private val keyTurnServerUrl = stringPreferencesKey("turn_server_url_v5")
+  private val keyTurnUsername = stringPreferencesKey("turn_username_v5")
+  private val keyTurnCredential = stringPreferencesKey("turn_credential_v5")
+  private val keyStreamQuality = stringPreferencesKey("stream_quality_v5")
 
   val displayName: Flow<String> = context.cineSyncDataStore.data.map { prefs ->
     prefs[keyDisplayName]?.takeIf { it.isNotBlank() } ?: "Cinema Fan"
@@ -120,6 +126,31 @@ class CineSyncPrefs(private val context: Context) {
     QuickRepliesCodec.decode(prefs[keyQuickReplies].orEmpty())
   }
 
+  val slowNetAntiBuffer: Flow<Boolean> = context.cineSyncDataStore.data.map { prefs ->
+    prefs[keySlowNetAntiBuffer] ?: false
+  }
+
+  val soundboardMuted: Flow<Boolean> = context.cineSyncDataStore.data.map { prefs ->
+    prefs[keySoundboardMuted] ?: false
+  }
+
+  val turnServerUrl: Flow<String> = context.cineSyncDataStore.data.map { prefs ->
+    prefs[keyTurnServerUrl].orEmpty()
+  }
+
+  val turnUsername: Flow<String> = context.cineSyncDataStore.data.map { prefs ->
+    prefs[keyTurnUsername].orEmpty()
+  }
+
+  val turnCredential: Flow<String> = context.cineSyncDataStore.data.map { prefs ->
+    prefs[keyTurnCredential].orEmpty()
+  }
+
+  val streamQualityPreset: Flow<com.example.model.StreamQualityPreset> = context.cineSyncDataStore.data.map { prefs ->
+    com.example.model.StreamQualityPreset.entries.firstOrNull { it.name == prefs[keyStreamQuality] }
+      ?: com.example.model.StreamQualityPreset.SMOOTH_480P
+  }
+
   fun bookmarksForRoom(roomKey: String): Flow<List<SceneBookmark>> {
     val prefKey = stringPreferencesKey(keyBookmarksPrefix + roomKey.take(32))
     return context.cineSyncDataStore.data.map { prefs ->
@@ -184,6 +215,26 @@ class CineSyncPrefs(private val context: Context) {
 
   suspend fun saveQuickReplies(replies: List<String>) {
     context.cineSyncDataStore.edit { it[keyQuickReplies] = QuickRepliesCodec.encode(replies) }
+  }
+
+  suspend fun setSlowNetAntiBuffer(enabled: Boolean) {
+    context.cineSyncDataStore.edit { it[keySlowNetAntiBuffer] = enabled }
+  }
+
+  suspend fun setSoundboardMuted(muted: Boolean) {
+    context.cineSyncDataStore.edit { it[keySoundboardMuted] = muted }
+  }
+
+  suspend fun saveTurnConfig(url: String, username: String, credential: String) {
+    context.cineSyncDataStore.edit { prefs ->
+      prefs[keyTurnServerUrl] = url.trim().take(240)
+      prefs[keyTurnUsername] = username.trim().take(120)
+      prefs[keyTurnCredential] = credential.trim().take(160)
+    }
+  }
+
+  suspend fun setStreamQualityPreset(preset: com.example.model.StreamQualityPreset) {
+    context.cineSyncDataStore.edit { it[keyStreamQuality] = preset.name }
   }
 
   suspend fun saveSubtitleStyle(style: CinemaSubtitleStyle) {

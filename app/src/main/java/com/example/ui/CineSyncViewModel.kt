@@ -82,6 +82,23 @@ import com.example.ui.components.MAX_CONCURRENT_REACTIONS
 import com.example.ui.components.PointerRipple
 import com.example.ui.components.ScreenPointerMath
 import com.example.ui.components.UpdaterUiState
+import com.example.cinema.CinemaSoundType
+import com.example.cinema.CinemaSoundboardSynthesizer
+import com.example.cinema.HighlightSpark
+import com.example.cinema.HighlightSparksTracker
+import com.example.cinema.SmartMediaBrain
+import com.example.cinema.SoundboardCooldownGuard
+import com.example.cinema.SyncComboDetector
+import com.example.model.HostStreamMode
+import com.example.model.StreamQualityPreset
+import com.example.stream.HttpLocalMovieServer
+import com.example.stream.LocalStreamDescriptor
+import com.example.stream.StreamBitrateController
+import com.example.stream.TurnServerConfig
+import com.example.stream.WebRtcP2pHandle
+import com.example.sync.CooperativeHoldState
+import com.example.sync.NetworkSwitchMonitor
+import com.example.sync.SmartSyncBrain
 import com.example.ui.theme.CinemaMoodTheme
 import com.example.update.AppUpdater
 import com.example.update.UpdateCheckResult
@@ -155,6 +172,60 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     .stateIn(viewModelScope, SharingStarted.Eagerly, TurboLiteMode.AUTO)
   val customQuickReplies: StateFlow<List<String>> = prefs.customQuickReplies
     .stateIn(viewModelScope, SharingStarted.Eagerly, QuickRepliesCodec.DEFAULTS)
+  val slowNetAntiBuffer: StateFlow<Boolean> = prefs.slowNetAntiBuffer
+    .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+  val soundboardMuted: StateFlow<Boolean> = prefs.soundboardMuted
+    .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+  val turnServerUrl: StateFlow<String> = prefs.turnServerUrl
+    .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+  val turnUsername: StateFlow<String> = prefs.turnUsername
+    .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+  val turnCredential: StateFlow<String> = prefs.turnCredential
+    .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+  val streamQualityPreset: StateFlow<StreamQualityPreset> = prefs.streamQualityPreset
+    .stateIn(viewModelScope, SharingStarted.Eagerly, StreamQualityPreset.SMOOTH_480P)
+
+  // V5 Engines
+  private val httpMovieServer = HttpLocalMovieServer(application)
+  val webrtcHandle = WebRtcP2pHandle()
+  private val smartSyncBrain = SmartSyncBrain()
+  private val comboDetector = SyncComboDetector()
+  private val sparksTracker = HighlightSparksTracker()
+  private val soundboardGuard = SoundboardCooldownGuard()
+  private val soundboardSynth = CinemaSoundboardSynthesizer()
+  private var networkSwitchMonitor: NetworkSwitchMonitor? = null
+
+  private val _activeComboEvent = MutableStateFlow<SyncComboDetector.ComboEvent?>(null)
+  val activeComboEvent: StateFlow<SyncComboDetector.ComboEvent?> = _activeComboEvent.asStateFlow()
+  private val _highlightSparks = MutableStateFlow<List<HighlightSpark>>(emptyList())
+  val highlightSparks: StateFlow<List<HighlightSpark>> = _highlightSparks.asStateFlow()
+  private val _soundboardCooldownSec = MutableStateFlow(0)
+  val soundboardCooldownSec: StateFlow<Int> = _soundboardCooldownSec.asStateFlow()
+  private val _cooperativeHold = MutableStateFlow(CooperativeHoldState())
+  val cooperativeHold: StateFlow<CooperativeHoldState> = _cooperativeHold.asStateFlow()
+  private val _natBlocked = MutableStateFlow(false)
+  val natBlocked: StateFlow<Boolean> = _natBlocked.asStateFlow()
+  private val _youtubeErrorInfo = MutableStateFlow<SmartMediaBrain.YouTubeErrorInfo?>(null)
+  val youtubeErrorInfo: StateFlow<SmartMediaBrain.YouTubeErrorInfo?> = _youtubeErrorInfo.asStateFlow()
+  private val _showChangeVideoDialog = MutableStateFlow(false)
+  val showChangeVideoDialog: StateFlow<Boolean> = _showChangeVideoDialog.asStateFlow()
+  private val _activeStreamQuality = MutableStateFlow(StreamQualityPreset.SMOOTH_480P)
+  val activeStreamQuality: StateFlow<StreamQualityPreset> = _activeStreamQuality.asStateFlow()
+  private val _showDurationMismatchSlider = MutableStateFlow(false)
+  val showDurationMismatchSlider: StateFlow<Boolean> = _showDurationMismatchSlider.asStateFlow()
+  private val _isInSyncPulse = MutableStateFlow(true)
+  val isInSyncPulse: StateFlow<Boolean> = _isInSyncPulse.asStateFlow()
+  private val _hostStreamDescriptor = MutableStateFlow<LocalStreamDescriptor?>(null)
+  private var syncPingJob: Job? = null
+  private var bufferHoldJob: Job? = null
+  private var comboClearJob: Job? = null
+  private var soundCooldownJob: Job? = null
+  private var networkReconnectJob: Job? = null
+  private var syncPingSeq = 0L
+  private val syncPingSentTimes = HashMap<Long, Long>()
+  private var isSelfBufferingHeld = false
+  private var networkRetryAttempt = 0
+  private var hasSentWebRtcOfferForCurrentPeer = false
 
   private val deviceRamPair: Pair<Boolean, Long> = LowRamPerformanceGuard.detectDeviceRam(application)
   val deviceRamLabel: String = LowRamPerformanceGuard.formatRamGb(deviceRamPair.second)
@@ -356,7 +427,20 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
             isPlaying = false,
             note = "call",
           )
+          emitEvent(
+            SyncEventType.SMART_HOLD,
+            positionMs = currentPlaybackPositionMs(),
+            note = "call",
+            text = "${displayName.value} on a call…",
+          )
           _partnerStatusPill.value = "Paused for phone call / audio focus"
+        }
+      }
+      AudioManager.AUDIOFOCUS_GAIN -> {
+        val s = _activeSession.value
+        if (s != null && !s.isSolo && _cooperativeHold.value.active && _cooperativeHold.value.reason == "call") {
+          _cooperativeHold.value = CooperativeHoldState()
+          emitEvent(SyncEventType.SMART_RESUME, positionMs = currentPlaybackPositionMs(), note = "call_end")
         }
       }
     }
@@ -786,6 +870,177 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
+  fun saveTurnConfig(url: String, username: String, credential: String) {
+    viewModelScope.launch {
+      prefs.saveTurnConfig(url, username, credential)
+    }
+  }
+
+  fun currentTurnConfig(): TurnServerConfig = TurnServerConfig(
+    url = turnServerUrl.value,
+    username = turnUsername.value,
+    credential = turnCredential.value,
+  )
+
+  fun toggleSlowNetAntiBuffer() {
+    val next = !slowNetAntiBuffer.value
+    viewModelScope.launch { prefs.setSlowNetAntiBuffer(next) }
+    val s = _activeSession.value
+    if (s != null && s.watchMode != WatchMode.YOUTUBE && s.mediaRef.isNotBlank()) {
+      val savedPos = currentPlaybackPositionMs()
+      val wasPlaying = _isPlaying.value
+      pendingSeekOnReadyMs = savedPos
+      prepareMediaPlayer(s, forceSlowNet = next)
+      if (wasPlaying) applyLocalPlay(emitToPartner = false, posMs = savedPos)
+    }
+    _partnerStatusPill.value = if (next) "Slow Internet Mode ON (Anti-Buffer)" else "Standard buffer mode"
+  }
+
+  fun setSlowNetAntiBuffer(enabled: Boolean) {
+    if (slowNetAntiBuffer.value != enabled) toggleSlowNetAntiBuffer()
+  }
+
+  fun setStreamQuality(preset: StreamQualityPreset) {
+    _activeStreamQuality.value = preset
+    viewModelScope.launch { prefs.setStreamQualityPreset(preset) }
+    webrtcHandle.setQuality(preset)
+    _partnerStatusPill.value = "Stream quality: ${preset.label}"
+  }
+
+  fun dismissNatBlocked() { _natBlocked.value = false }
+  fun openChangeVideoDialog() { _showChangeVideoDialog.value = true }
+  fun dismissChangeVideoDialog() { _showChangeVideoDialog.value = false }
+
+  fun switchRoomVideo(isYouTube: Boolean, mediaRef: String, title: String) {
+    val s = _activeSession.value ?: return
+    _youtubeErrorInfo.value = null
+    _natBlocked.value = false
+    httpMovieServer.stop()
+    webrtcHandle.release()
+    val updated = s.copy(
+      watchMode = if (isYouTube) WatchMode.YOUTUBE else WatchMode.DIRECT_URL,
+      hostStreamMode = HostStreamMode.SYNC_ONLY,
+      mediaRef = mediaRef,
+      mediaTitle = title,
+    )
+    _activeSession.value = updated
+    pendingSeekOnReadyMs = 0L
+    if (isYouTube) {
+      releaseExoPlayer()
+      _ytPositionMs.value = 0L
+      ytHandle.loadVideo(mediaRef, 0.0)
+    } else {
+      prepareMediaPlayer(updated)
+    }
+    if (!s.isSolo) emitRoomSyncState()
+    _partnerStatusPill.value = "Loaded: $title"
+  }
+
+  fun playAnywayFromHold() {
+    _cooperativeHold.update { it.copy(dismissedLocally = true) }
+    applyLocalPlay(emitToPartner = false)
+  }
+
+  fun playSoundboardSound(type: CinemaSoundType) {
+    val now = System.currentTimeMillis()
+    if (!soundboardGuard.canPlay(now, soundboardMuted.value)) return
+    soundboardGuard.markPlayed(now)
+    soundboardSynth.play(type, muted = false)
+    recordHighlightSpark()
+    startSoundboardCooldownTick()
+    if (_activeSession.value?.isSolo == false) {
+      emitEvent(SyncEventType.SOUNDBOARD, text = type.name)
+    }
+  }
+
+  fun toggleSoundboardMute() {
+    val next = !soundboardMuted.value
+    viewModelScope.launch { prefs.setSoundboardMuted(next) }
+    if (next) soundboardSynth.release()
+  }
+
+  private fun startSoundboardCooldownTick() {
+    soundCooldownJob?.cancel()
+    soundCooldownJob = viewModelScope.launch {
+      while (isActive) {
+        val rem = soundboardGuard.remainingCooldownSec(System.currentTimeMillis())
+        _soundboardCooldownSec.value = rem
+        if (rem <= 0) break
+        delay(350L)
+      }
+    }
+  }
+
+  private fun recordHighlightSpark() {
+    val pos = currentPlaybackPositionMs()
+    if (pos > 0L) {
+      _highlightSparks.value = sparksTracker.recordActivity(pos)
+    }
+  }
+
+  private fun triggerComboCelebration(combo: SyncComboDetector.ComboEvent) {
+    _activeComboEvent.value = combo
+    CinemaHaptics.pulseNudge(getApplication(), hapticsEnabled.value)
+    comboClearJob?.cancel()
+    comboClearJob = viewModelScope.launch {
+      delay(1_450L)
+      if (_activeComboEvent.value?.triggeredAtMs == combo.triggeredAtMs) {
+        _activeComboEvent.value = null
+      }
+    }
+  }
+
+  // ---- V5 WebRTC P2P Callbacks ----
+
+  fun onWebRtcSignal(kind: String, payload: String) {
+    val s = _activeSession.value ?: return
+    if (s.isSolo || payload.isBlank()) return
+    when (kind) {
+      "offer" -> emitEvent(SyncEventType.WEBRTC_OFFER, text = payload, mediaTitle = s.mediaTitle)
+      "answer" -> emitEvent(SyncEventType.WEBRTC_ANSWER, text = payload)
+      "ice" -> emitEvent(SyncEventType.WEBRTC_ICE, text = payload)
+    }
+  }
+
+  fun onWebRtcPlaybackState(state: String, posMs: Long, durMs: Long) {
+    if (posMs > 0L) _ytPositionMs.value = posMs
+    if (durMs > 0L) {
+      _ytDurationMs.value = durMs
+      updateLocalDuration(durMs)
+    }
+    when (state) {
+      "playing" -> _isPlaying.value = true
+      "paused" -> _isPlaying.value = false
+      "ice_connected", "ice_completed" -> {
+        _natBlocked.value = false
+        _partnerStatusPill.value = "Direct P2P stream connected 🟢"
+      }
+    }
+  }
+
+  fun onWebRtcNetworkStats(rttMs: Long, lossPercent: Double) {
+    if (rttMs > 0L) {
+      val rolling = smartSyncBrain.recordRttSample(rttMs)
+      _syncMetrics.update { it.copy(rttMs = rolling) }
+    }
+    val next = StreamBitrateController.recommendPreset(
+      selectedPreset = streamQualityPreset.value,
+      activePreset = _activeStreamQuality.value,
+      rttMs = rttMs,
+      packetLossPercent = lossPercent,
+    )
+    if (next != _activeStreamQuality.value) {
+      _activeStreamQuality.value = next
+      webrtcHandle.setQuality(next)
+      _partnerStatusPill.value = "Adaptive quality -> ${next.label}"
+    }
+  }
+
+  fun onWebRtcNatBlocked() {
+    _natBlocked.value = true
+    _partnerStatusPill.value = "P2P blocked by NAT — switch link or add TURN"
+  }
+
   fun setMoodTheme(theme: CinemaMoodTheme) {
     viewModelScope.launch { prefs.setMoodTheme(theme) }
   }
@@ -1147,6 +1402,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     policy: ControlPolicy,
     initialSeekMs: Long = 0L,
     initialOffsetMs: Long = 0L,
+    hostStreamMode: HostStreamMode = HostStreamMode.SYNC_ONLY,
+    streamQuality: StreamQualityPreset = StreamQualityPreset.SMOOTH_480P,
   ) {
     val session = RoomSession(
       roomCode = if (isSolo) "SOLO" else RoomCrypto.normalizeRoomCode(roomCode),
@@ -1159,7 +1416,31 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       mediaRef = mediaRef,
       mediaTitle = mediaTitle,
       controlPolicy = policy,
+      hostStreamMode = hostStreamMode,
+      streamQuality = streamQuality,
     )
+    _activeStreamQuality.value = streamQuality
+    _natBlocked.value = false
+    _youtubeErrorInfo.value = null
+    _cooperativeHold.value = CooperativeHoldState()
+    _activeComboEvent.value = null
+    comboDetector.reset()
+    sparksTracker.clear()
+    _highlightSparks.value = emptyList()
+    smartSyncBrain.reset()
+    _showDurationMismatchSlider.value = false
+    _isInSyncPulse.value = true
+    hasSentWebRtcOfferForCurrentPeer = false
+    _hostStreamDescriptor.value = null
+    httpMovieServer.stop()
+    webrtcHandle.release()
+
+    if (isHost && !isSolo && watchMode == WatchMode.LOCAL && hostStreamMode == HostStreamMode.LAN_HTTP_STREAM && mediaRef.isNotBlank()) {
+      val localIp = SyncTransportEngine.findLocalWifiIpv4().orEmpty()
+      if (localIp.isNotBlank()) {
+        _hostStreamDescriptor.value = httpMovieServer.start(Uri.parse(mediaRef), mediaTitle, localIp)
+      }
+    }
 
     presenceTracker.resetForNewRoom()
     _roomPresence.value = presenceTracker.snapshot
@@ -1231,6 +1512,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         addSystemMessage("Room ${session.roomCode} encrypted with AES-256-GCM")
         startSyncHeartbeatLoop()
         startPresenceBeatLoop()
+        startSyncPingLoop()
+        startNetworkSwitchMonitor(session, key, broker)
+        _hostStreamDescriptor.value?.let { desc ->
+          emitEvent(SyncEventType.HOST_STREAM_OFFER, text = desc.encode(), mediaTitle = desc.title)
+        }
       }
     } else {
       startSyncHeartbeatLoop()
@@ -1257,6 +1543,16 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     nudgeCooldownJob?.cancel()
     clarityRewindJob?.cancel()
     sleepTimerJob?.cancel()
+    syncPingJob?.cancel()
+    bufferHoldJob?.cancel()
+    comboClearJob?.cancel()
+    soundCooldownJob?.cancel()
+    networkReconnectJob?.cancel()
+    networkSwitchMonitor?.stop()
+    networkSwitchMonitor = null
+    httpMovieServer.stop()
+    webrtcHandle.release()
+    soundboardSynth.release()
     restoreClarityRewindSettingsIfNeeded()
     exoPlayer?.volume = 1.0f
     voiceEngine.releaseAll()
@@ -1297,6 +1593,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _partnerStatusPill.value = ""
     _incomingVoiceLabel.value = ""
     _chatMessages.value = emptyList()
+    _natBlocked.value = false
+    _youtubeErrorInfo.value = null
+    _showChangeVideoDialog.value = false
+    _cooperativeHold.value = CooperativeHoldState()
+    _activeComboEvent.value = null
+    _hostStreamDescriptor.value = null
+    sparksTracker.clear()
+    _highlightSparks.value = emptyList()
   }
 
   fun canControlPlayback(): Boolean {
@@ -1525,12 +1829,17 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       isMine = true,
     )
     appendChat(msg)
+    recordHighlightSpark()
     emitEvent(SyncEventType.CHAT, text = payload, messageId = id)
   }
 
   fun sendReaction(emoji: String) {
     _sessionReactionsCount.update { it + 1 }
     spawnReaction(emoji)
+    recordHighlightSpark()
+    comboDetector.onReaction(emoji, isMine = true, nowMs = System.currentTimeMillis())?.let {
+      triggerComboCelebration(it)
+    }
     CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
     emitEvent(SyncEventType.REACTION, text = emoji)
   }
@@ -1579,7 +1888,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun onYouTubeError(code: Int) {
-    _partnerStatusPill.value = "YouTube embed error ($code)"
+    val info = SmartMediaBrain.mapYouTubeError(code)
+    _youtubeErrorInfo.value = info
+    _partnerStatusPill.value = info.title
   }
 
   fun buildShareInvite(): String {
@@ -1662,11 +1973,17 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     viewModelScope.launch { prefs.upsertWatchHistory(entry) }
   }
 
-  private fun prepareMediaPlayer(session: RoomSession) {
+  private fun prepareMediaPlayer(session: RoomSession, forceSlowNet: Boolean? = null) {
     releaseExoPlayer()
     if (session.watchMode == WatchMode.YOUTUBE) return
+    if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) return
 
-    val player = CineSyncExoFactory.create(getApplication())
+    val useLan = session.mediaRef.startsWith("cinesync-lan://")
+    val player = CineSyncExoFactory.create(
+      context = getApplication(),
+      slowNetAntiBuffer = forceSlowNet ?: slowNetAntiBuffer.value,
+      useLanDataSource = useLan,
+    )
     player.addListener(object : Player.Listener {
       override fun onTracksChanged(tracks: Tracks) {
         refreshTrackLists(tracks)
@@ -1771,6 +2088,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     if (abs(prev - durMs) > 500L) {
       _syncMetrics.update { it.copy(localDurationMs = durMs) }
       _durationCheck.value = syncController.compareDurations(durMs, _syncMetrics.value.partnerDurationMs)
+      _showDurationMismatchSlider.value = SmartSyncBrain.shouldShowMismatchSlider(
+        durMs,
+        _syncMetrics.value.partnerDurationMs,
+      )
       emitMediaMeta()
     }
   }
@@ -1789,7 +2110,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   private fun currentPlaybackPositionMs(): Long {
     val s = _activeSession.value ?: return 0L
-    return if (s.watchMode == WatchMode.YOUTUBE) {
+    return if (s.watchMode == WatchMode.YOUTUBE || s.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
       _ytPositionMs.value
     } else {
       exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
@@ -1812,6 +2133,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _partnerStatusPill.value = ""
     if (s.watchMode == WatchMode.YOUTUBE) {
       ytHandle.play()
+    } else if (s.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+      webrtcHandle.play()
     } else {
       exoPlayer?.playWhenReady = true
       exoPlayer?.play()
@@ -1833,6 +2156,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     suppressLocalBroadcast = !emitToPartner
     if (s.watchMode == WatchMode.YOUTUBE) {
       ytHandle.pause()
+    } else if (s.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+      webrtcHandle.pause()
     } else {
       exoPlayer?.pause()
     }
@@ -1854,6 +2179,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     suppressLocalBroadcast = !emitToPartner
     if (s.watchMode == WatchMode.YOUTUBE) {
       ytHandle.seekTo(safeTarget)
+      _ytPositionMs.value = safeTarget
+    } else if (s.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+      webrtcHandle.seekTo(safeTarget)
       _ytPositionMs.value = safeTarget
     } else {
       exoPlayer?.seekTo(safeTarget)
@@ -1927,14 +2255,66 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private fun scheduleBufferingHint(label: String) {
     if (bufferingHintJob?.isActive == true) return
     bufferingHintJob = viewModelScope.launch {
-      delay(PartnerPresenceTracker.BUFFERING_HINT_DELAY_MS)
+      delay(SmartSyncBrain.BUFFER_HOLD_TRIGGER_MS)
       _partnerStatusPill.value = label
+      val s = _activeSession.value
+      if (s != null && !s.isSolo && label == "Buffering…" && !isSelfBufferingHeld) {
+        isSelfBufferingHeld = true
+        emitEvent(
+          SyncEventType.SMART_HOLD,
+          positionMs = currentPlaybackPositionMs(),
+          note = "buffer",
+          text = "${displayName.value} buffering…",
+        )
+      }
     }
   }
 
   private fun cancelBufferingHint() {
     bufferingHintJob?.cancel()
     bufferingHintJob = null
+    if (isSelfBufferingHeld) {
+      isSelfBufferingHeld = false
+      val s = _activeSession.value
+      if (s != null && !s.isSolo) {
+        emitEvent(SyncEventType.SMART_RESUME, positionMs = currentPlaybackPositionMs(), note = "buffer_done")
+      }
+    }
+  }
+
+  private fun startSyncPingLoop() {
+    syncPingJob?.cancel()
+    syncPingJob = viewModelScope.launch {
+      while (isActive) {
+        delay(SmartSyncBrain.SYNC_PING_INTERVAL_MS)
+        val s = _activeSession.value ?: break
+        if (s.isSolo) break
+        val seq = ++syncPingSeq
+        val t0 = System.currentTimeMillis()
+        syncPingSentTimes[seq] = t0
+        emitEvent(SyncEventType.SYNC_PING, pingSeq = seq, pingOrigMs = t0)
+      }
+    }
+  }
+
+  private fun startNetworkSwitchMonitor(session: RoomSession, key: javax.crypto.spec.SecretKeySpec, broker: String) {
+    networkSwitchMonitor?.stop()
+    networkSwitchMonitor = NetworkSwitchMonitor(getApplication()) { label ->
+      networkReconnectJob?.cancel()
+      networkReconnectJob = viewModelScope.launch {
+        val backoff = SmartSyncBrain.computeReconnectBackoffMs(networkRetryAttempt)
+        networkRetryAttempt = (networkRetryAttempt + 1).coerceAtMost(3)
+        _partnerStatusPill.value = "Switched to $label — reconnecting…"
+        delay(backoff)
+        if (_activeSession.value?.roomCode == session.roomCode) {
+          transport.stop()
+          transport.start(session, key, selfSenderId, broker)
+          delay(800L)
+          forceResyncNow()
+          networkRetryAttempt = 0
+        }
+      }
+    }.also { it.start() }
   }
 
   private fun emitRoomSyncState() {
@@ -2071,35 +2451,34 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
             isPlaying = _isPlaying.value,
           )
         } else if (lastHostSentAtMs > 0L && _isPlaying.value && lastHostPlaying) {
+          val compensatedHostPos = smartSyncBrain.compensatePosition(lastHostPosMs, smartSyncBrain.rollingRttMs, true)
           val expected = syncController.expectedLocalPosition(
-            hostPosMs = lastHostPosMs,
+            hostPosMs = compensatedHostPos,
             hostSentAtMs = lastHostSentAtMs,
             hostIsPlaying = true,
             localNowMs = System.currentTimeMillis(),
           )
-          if (s.watchMode == WatchMode.YOUTUBE) {
-            val drift = expected - pos
-            if (abs(drift) > PartnerPresenceTracker.YT_HARD_SEEK_THRESHOLD_MS) {
-              presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.YT_SUPPRESS_MS, System.currentTimeMillis())
-              applyLocalSeek(expected, emitToPartner = false)
+          val drift = expected - pos
+          val isYt = s.watchMode == WatchMode.YOUTUBE
+          _isInSyncPulse.value = smartSyncBrain.isInSync(drift, isYt)
+          when (val decision = smartSyncBrain.evaluateDrift(expected, pos, isYouTube = isYt)) {
+            SmartSyncBrain.Decision.Hold -> {
+              _syncMetrics.update { it.copy(lastDriftMs = drift) }
             }
-            _syncMetrics.update { it.copy(lastDriftMs = drift) }
-          } else {
-            val decision = syncController.evaluateDrift(expected, pos)
-            when (decision) {
-              PlaybackSyncController.DriftDecision.Hold -> {
-                _syncMetrics.update { it.copy(lastDriftMs = expected - pos) }
-              }
-              is PlaybackSyncController.DriftDecision.SpeedAdjust -> {
-                applyPlaybackSpeed(decision.speed)
-                _syncMetrics.update { it.copy(lastDriftMs = decision.driftMs) }
-              }
-              is PlaybackSyncController.DriftDecision.HardSeek -> {
-                presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.EXO_SUPPRESS_MS, System.currentTimeMillis())
-                applyLocalSeek(decision.targetPosMs, emitToPartner = false)
-                applyPlaybackSpeed(PlaybackSyncController.NORMAL_SPEED)
-                _syncMetrics.update { it.copy(lastDriftMs = decision.driftMs) }
-              }
+            is SmartSyncBrain.Decision.SpeedNudge -> {
+              applyPlaybackSpeed(decision.speed)
+              _syncMetrics.update { it.copy(lastDriftMs = decision.driftMs) }
+            }
+            is SmartSyncBrain.Decision.HardSeek -> {
+              presenceTracker.suppressLocalEventsFor(
+                if (isYt) PartnerPresenceTracker.YT_SUPPRESS_MS else PartnerPresenceTracker.EXO_SUPPRESS_MS,
+                System.currentTimeMillis(),
+              )
+              applyLocalSeek(decision.targetPosMs, emitToPartner = false)
+              applyPlaybackSpeed(SmartSyncBrain.SPEED_NORMAL)
+              _syncMetrics.update { it.copy(lastDriftMs = decision.driftMs) }
+              _partnerStatusPill.value = "Synced ⚡"
+              _isInSyncPulse.value = true
             }
           }
         }
@@ -2175,6 +2554,13 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         )
         if (session.isHost) {
           emitRoomSyncState()
+          _hostStreamDescriptor.value?.let { desc ->
+            emitEvent(SyncEventType.HOST_STREAM_OFFER, text = desc.encode(), mediaTitle = desc.title)
+          }
+          if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC && !hasSentWebRtcOfferForCurrentPeer) {
+            hasSentWebRtcOfferForCurrentPeer = true
+            webrtcHandle.startHostOffer(_activeStreamQuality.value)
+          }
         }
         emitMediaMeta()
         runClockCalibrationBurst()
@@ -2235,6 +2621,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         if (event.durationMs > 0L) {
           _syncMetrics.update { it.copy(partnerDurationMs = event.durationMs) }
           _durationCheck.value = syncController.compareDurations(
+            _syncMetrics.value.localDurationMs,
+            event.durationMs,
+          )
+          _showDurationMismatchSlider.value = SmartSyncBrain.shouldShowMismatchSlider(
             _syncMetrics.value.localDurationMs,
             event.durationMs,
           )
@@ -2323,6 +2713,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           isMine = false,
         )
         appendChat(msg)
+        recordHighlightSpark()
         if (!_dialogs.value.showChatDrawer && !_cinemaFocusMode.value) {
           showCornerToast(msg)
         }
@@ -2331,6 +2722,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         if (event.text.isNotBlank()) {
           _sessionReactionsCount.update { it + 1 }
           spawnReaction(event.text)
+          recordHighlightSpark()
+          comboDetector.onReaction(event.text, isMine = false, nowMs = now)?.let {
+            triggerComboCelebration(it)
+          }
           CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
         }
       }
@@ -2432,11 +2827,88 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
               _syncMetrics.value.localDurationMs,
               event.durationMs,
             )
+            _showDurationMismatchSlider.value = SmartSyncBrain.shouldShowMismatchSlider(
+              _syncMetrics.value.localDurationMs,
+              event.durationMs,
+            )
           }
           if (!event.isPlaying && _isPlaying.value && !lastPartnerAudioPause) {
             applyLocalPause(emitToPartner = false)
             _partnerStatusPill.value = "Partner paused"
           }
+        }
+      }
+      SyncEventType.HOST_STREAM_OFFER -> {
+        if (!session.isHost) {
+          val desc = LocalStreamDescriptor.decode(event.text) ?: return
+          val updated = session.copy(
+            watchMode = WatchMode.DIRECT_URL,
+            hostStreamMode = HostStreamMode.LAN_HTTP_STREAM,
+            mediaRef = desc.toLanDataSourceUri(),
+            mediaTitle = desc.title,
+          )
+          _activeSession.value = updated
+          prepareMediaPlayer(updated)
+          _partnerStatusPill.value = "Connected to Host LAN Stream (0 MB) 🟢"
+        }
+      }
+      SyncEventType.WEBRTC_OFFER -> {
+        if (!session.isHost && event.text.isNotBlank()) {
+          val updated = session.copy(
+            watchMode = WatchMode.LOCAL,
+            hostStreamMode = HostStreamMode.REMOTE_P2P_WEBRTC,
+            mediaTitle = event.mediaTitle.ifBlank { session.mediaTitle },
+          )
+          _activeSession.value = updated
+          _natBlocked.value = false
+          webrtcHandle.applyRemoteOffer(event.text, _activeStreamQuality.value)
+        }
+      }
+      SyncEventType.WEBRTC_ANSWER -> {
+        if (session.isHost && event.text.isNotBlank()) {
+          webrtcHandle.applyRemoteAnswer(event.text)
+        }
+      }
+      SyncEventType.WEBRTC_ICE -> {
+        if (event.text.isNotBlank()) {
+          webrtcHandle.addIceCandidate(event.text)
+        }
+      }
+      SyncEventType.SYNC_PING -> {
+        emitEvent(
+          SyncEventType.SYNC_PONG,
+          pingSeq = event.pingSeq,
+          pingOrigMs = event.pingOrigMs,
+          sentAtMs = System.currentTimeMillis(),
+        )
+      }
+      SyncEventType.SYNC_PONG -> {
+        val t0 = syncPingSentTimes.remove(event.pingSeq) ?: event.pingOrigMs
+        if (t0 > 0L) {
+          val rtt = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+          val rolling = smartSyncBrain.recordRttSample(rtt)
+          _syncMetrics.update { it.copy(rttMs = rolling) }
+        }
+      }
+      SyncEventType.SMART_HOLD -> {
+        val reason = event.note.ifBlank { "buffer" }
+        val msg = event.text.ifBlank {
+          if (reason == "call") "${event.senderName} on a call…" else "${event.senderName} buffering…"
+        }
+        _cooperativeHold.value = CooperativeHoldState(active = true, reason = reason, message = msg)
+        applyLocalPause(emitToPartner = false)
+      }
+      SyncEventType.SMART_RESUME -> {
+        _cooperativeHold.value = CooperativeHoldState()
+        val startAt = syncController.syncedNow(System.currentTimeMillis()) + 3_000L
+        runCountdownLocally(startAt)
+      }
+      SyncEventType.SOUNDBOARD -> {
+        val type = CinemaSoundType.entries.firstOrNull { it.name == event.text } ?: return
+        if (!soundboardMuted.value) {
+          soundboardSynth.play(type, muted = false)
+          recordHighlightSpark()
+          _partnerStatusPill.value = "${event.senderName} ${type.emoji}"
         }
       }
     }

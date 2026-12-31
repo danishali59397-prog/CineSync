@@ -30,15 +30,23 @@ object CineSyncExoFactory {
   private const val MAX_BUFFER_BYTES = 24 * 1024 * 1024
 
   @OptIn(UnstableApi::class)
-  fun create(context: Context): ExoPlayer {
+  fun create(
+    context: Context,
+    slowNetAntiBuffer: Boolean = false,
+    useLanDataSource: Boolean = false,
+  ): ExoPlayer {
+    val playbackMs = if (slowNetAntiBuffer) 4_500 else 1_500
+    val rebufferMs = if (slowNetAntiBuffer) 7_000 else 3_000
+    val minBufferMs = if (slowNetAntiBuffer) 15_000 else 10_000
+
     val loadControl = DefaultLoadControl.Builder()
       .setTargetBufferBytes(MAX_BUFFER_BYTES)
       .setPrioritizeTimeOverSizeThresholds(false)
       .setBufferDurationsMs(
-        /* minBufferMs = */ 10_000,
+        /* minBufferMs = */ minBufferMs,
         /* maxBufferMs = */ 25_000,
-        /* bufferForPlaybackMs = */ 1_500,
-        /* bufferForPlaybackAfterRebufferMs = */ 3_000,
+        /* bufferForPlaybackMs = */ playbackMs,
+        /* bufferForPlaybackAfterRebufferMs = */ rebufferMs,
       )
       .build()
 
@@ -46,17 +54,33 @@ object CineSyncExoFactory {
       .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
       .setEnableDecoderFallback(true)
 
-    val trackSelector = DefaultTrackSelector(context)
+    val trackSelector = DefaultTrackSelector(context).apply {
+      setParameters(
+        buildUponParameters()
+          .setAllowVideoMixedMimeTypeAdaptiveness(true)
+          .setAllowAudioMixedMimeTypeAdaptiveness(true),
+      )
+    }
 
     val audioAttributes = AudioAttributes.Builder()
       .setUsage(C.USAGE_MEDIA)
       .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
       .build()
 
-    return ExoPlayer.Builder(context, renderersFactory)
+    val builder = ExoPlayer.Builder(context, renderersFactory)
       .setTrackSelector(trackSelector)
       .setLoadControl(loadControl)
       .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
+
+    if (useLanDataSource) {
+      builder.setMediaSourceFactory(
+        androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+          com.example.stream.LanMovieDataSource.Factory(),
+        ),
+      )
+    }
+
+    return builder
       .build()
       .apply {
         playWhenReady = false

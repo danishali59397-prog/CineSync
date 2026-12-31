@@ -56,6 +56,7 @@ import com.example.ui.components.SleepTimerSheet
 import com.example.ui.components.SubtitleStudioSheet
 import com.example.ui.components.SyncOffsetSheet
 import com.example.ui.components.SyncRadarDialog
+import com.example.ui.components.ChangeVideoDialog
 import com.example.ui.components.UpdaterDialog
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PlayerRoomScreen
@@ -149,6 +150,32 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val relayDiagnostics by viewModel.relayDiagnostics.collectAsStateWithLifecycle()
   val hostSuggestedMovieTitle by viewModel.hostSuggestedMovieTitle.collectAsStateWithLifecycle()
   val showQuickTypeBarRequest by viewModel.showQuickTypeBarRequest.collectAsStateWithLifecycle()
+
+  // V5 Master Upgrade state
+  val slowNetAntiBuffer by viewModel.slowNetAntiBuffer.collectAsStateWithLifecycle()
+  val soundboardMuted by viewModel.soundboardMuted.collectAsStateWithLifecycle()
+  val soundboardCooldownSec by viewModel.soundboardCooldownSec.collectAsStateWithLifecycle()
+  val turnServerUrl by viewModel.turnServerUrl.collectAsStateWithLifecycle()
+  val turnUsername by viewModel.turnUsername.collectAsStateWithLifecycle()
+  val turnCredential by viewModel.turnCredential.collectAsStateWithLifecycle()
+  val activeStreamQuality by viewModel.activeStreamQuality.collectAsStateWithLifecycle()
+  val activeCombo by viewModel.activeComboEvent.collectAsStateWithLifecycle()
+  val highlightSparks by viewModel.highlightSparks.collectAsStateWithLifecycle()
+  val cooperativeHold by viewModel.cooperativeHold.collectAsStateWithLifecycle()
+  val natBlocked by viewModel.natBlocked.collectAsStateWithLifecycle()
+  val youtubeErrorInfo by viewModel.youtubeErrorInfo.collectAsStateWithLifecycle()
+  val showChangeVideoDialog by viewModel.showChangeVideoDialog.collectAsStateWithLifecycle()
+  val isInSyncPulse by viewModel.isInSyncPulse.collectAsStateWithLifecycle()
+  val showDurationMismatchSlider by viewModel.showDurationMismatchSlider.collectAsStateWithLifecycle()
+  val turnConfig = remember(turnServerUrl, turnUsername, turnCredential) {
+    com.example.stream.TurnServerConfig(turnServerUrl, turnUsername, turnCredential)
+  }
+  val readClipboard: () -> String = remember(context) {
+    {
+      val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+      cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+    }
+  }
 
   val hasAudioPermission = ContextCompat.checkSelfPermission(
     context,
@@ -437,6 +464,31 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         onOpenMoreTools = viewModel::openMoreToolsSheet,
         showQuickTypeBarRequest = showQuickTypeBarRequest,
         onConsumeQuickTypeRequest = viewModel::consumeQuickTypeRequest,
+        webrtcHandle = viewModel.webrtcHandle,
+        turnConfig = turnConfig,
+        activeStreamQuality = activeStreamQuality,
+        natBlocked = natBlocked,
+        youtubeErrorInfo = youtubeErrorInfo,
+        cooperativeHold = cooperativeHold,
+        activeCombo = activeCombo,
+        highlightSparks = highlightSparks,
+        soundboardMuted = soundboardMuted,
+        soundboardCooldownSec = soundboardCooldownSec,
+        isInSyncPulse = isInSyncPulse,
+        showDurationMismatchSlider = showDurationMismatchSlider,
+        onWebRtcSignal = viewModel::onWebRtcSignal,
+        onWebRtcPlaybackState = viewModel::onWebRtcPlaybackState,
+        onWebRtcNetworkStats = viewModel::onWebRtcNetworkStats,
+        onWebRtcNatBlocked = viewModel::onWebRtcNatBlocked,
+        onDismissNatBlocked = viewModel::dismissNatBlocked,
+        onOpenSettings = viewModel::openSettings,
+        onOpenChangeVideo = viewModel::openChangeVideoDialog,
+        onPlayAnywayFromHold = viewModel::playAnywayFromHold,
+        onPlaySoundboard = viewModel::playSoundboardSound,
+        onToggleSoundboardMute = viewModel::toggleSoundboardMute,
+        onForceResync = viewModel::forceResyncNow,
+        onSceneOffsetChange = viewModel::setSceneOffsetMs,
+        onSelectStreamQuality = viewModel::setStreamQuality,
       )
     }
 
@@ -486,8 +538,13 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
-              onConfirm = { code, mode, ref, title, transport, lanIp, policy ->
-                viewModel.startRoom(code, true, false, mode, ref, title, transport, lanIp, policy)
+              onPasteFromClipboard = readClipboard,
+              defaultStreamQuality = activeStreamQuality,
+              onConfirm = { code, mode, ref, title, transport, lanIp, policy, streamMode, quality ->
+                viewModel.startRoom(
+                  code, true, false, mode, ref, title, transport, lanIp, policy,
+                  hostStreamMode = streamMode, streamQuality = quality,
+                )
               },
               onDismiss = viewModel::closeAllOverlays,
             )
@@ -502,8 +559,13 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
-              onConfirm = { code, mode, ref, title, transport, lanIp, policy ->
-                viewModel.startRoom(code, false, false, mode, ref, title, transport, lanIp, policy)
+              onPasteFromClipboard = readClipboard,
+              defaultStreamQuality = activeStreamQuality,
+              onConfirm = { code, mode, ref, title, transport, lanIp, policy, _, quality ->
+                viewModel.startRoom(
+                  code, false, false, mode, ref, title, transport, lanIp, policy,
+                  streamQuality = quality,
+                )
               },
               onDismiss = viewModel::closeAllOverlays,
             )
@@ -516,7 +578,9 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               onPickLocalMovie = { moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickMultipleEpisodes = { multiEpisodeLauncher.launch(arrayOf("video/*", "application/octet-stream")) },
               onPickSeasonFolder = { seasonFolderLauncher.launch(null) },
-              onConfirm = { code, mode, ref, title, transport, lanIp, policy ->
+              onPasteFromClipboard = readClipboard,
+              defaultStreamQuality = activeStreamQuality,
+              onConfirm = { code, mode, ref, title, transport, lanIp, policy, _, _ ->
                 viewModel.startRoom(code, true, true, mode, ref, title, transport, lanIp, policy)
               },
               onDismiss = viewModel::closeAllOverlays,
@@ -533,7 +597,13 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               deviceRamLabel = viewModel.deviceRamLabel,
               cacheSizeLabel = cacheSizeLabel,
               customQuickReplies = customQuickReplies,
+              currentSlowNetAntiBuffer = slowNetAntiBuffer,
+              currentTurnUrl = turnServerUrl,
+              currentTurnUsername = turnUsername,
+              currentTurnCredential = turnCredential,
               onSave = viewModel::saveSettings,
+              onSaveTurnConfig = viewModel::saveTurnConfig,
+              onToggleSlowNetAntiBuffer = viewModel::setSlowNetAntiBuffer,
               onSelectMoodTheme = viewModel::setMoodTheme,
               onToggleHaptics = viewModel::setHapticsEnabled,
               onSelectTurboLiteMode = viewModel::setTurboLiteMode,
@@ -668,6 +738,9 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
                 onOpenRating = viewModel::openRatingSheet,
                 onTogglePortraitTheater = viewModel::togglePortraitTheaterMode,
                 onOpenQuickType = viewModel::requestQuickTypeBar,
+                slowNetAntiBuffer = slowNetAntiBuffer,
+                onToggleSlowNetAntiBuffer = viewModel::toggleSlowNetAntiBuffer,
+                onOpenChangeVideo = viewModel::openChangeVideoDialog,
                 onDismiss = viewModel::closeAllOverlays,
               )
             }
@@ -717,6 +790,34 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         onShareMemoryCard = viewModel::shareMemoryCardImage,
         onDismiss = viewModel::closeAllOverlays,
       )
+    }
+
+    if (showChangeVideoDialog) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(CinemaScrim)
+          .clickable(
+            indication = null,
+            interactionSource = remember { MutableInteractionSource() },
+            onClick = viewModel::dismissChangeVideoDialog,
+          ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier = Modifier.clickable(
+            indication = null,
+            interactionSource = remember { MutableInteractionSource() },
+            onClick = {},
+          ),
+        ) {
+          ChangeVideoDialog(
+            onPasteFromClipboard = readClipboard,
+            onConfirmYouTubeOrLink = viewModel::switchRoomVideo,
+            onDismiss = viewModel::dismissChangeVideoDialog,
+          )
+        }
+      }
     }
 
     if (dialogs.showLeaveConfirm) {

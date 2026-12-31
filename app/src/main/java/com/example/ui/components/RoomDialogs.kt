@@ -41,8 +41,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.ContentPaste
 import com.example.R
 import com.example.model.ControlPolicy
+import com.example.model.HostStreamMode
+import com.example.model.StreamQualityPreset
 import com.example.model.TransportMode
 import com.example.model.WatchMode
 import com.example.player.YouTubeUrlParser
@@ -61,6 +64,8 @@ fun RoomSetupDialog(
   onPickLocalMovie: () -> Unit,
   onPickMultipleEpisodes: () -> Unit = {},
   onPickSeasonFolder: () -> Unit = {},
+  onPasteFromClipboard: () -> String = { "" },
+  defaultStreamQuality: StreamQualityPreset = StreamQualityPreset.SMOOTH_480P,
   onConfirm: (
     roomCode: String,
     watchMode: WatchMode,
@@ -69,12 +74,16 @@ fun RoomSetupDialog(
     transportMode: TransportMode,
     lanHostIp: String,
     policy: ControlPolicy,
+    hostStreamMode: HostStreamMode,
+    streamQuality: StreamQualityPreset,
   ) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var watchMode by remember { mutableStateOf(WatchMode.LOCAL) }
   var transportMode by remember { mutableStateOf(TransportMode.CLOUD_WSS) }
   var controlPolicy by remember { mutableStateOf(ControlPolicy.EVERYONE) }
+  var hostStreamMode by remember { mutableStateOf(HostStreamMode.SYNC_ONLY) }
+  var streamQuality by remember { mutableStateOf(defaultStreamQuality) }
   var roomCode by remember {
     mutableStateOf(
       if (isJoin) RoomCrypto.normalizeRoomCode(initialCode) else RoomCrypto.generateRoomCode(),
@@ -195,10 +204,52 @@ fun RoomSetupDialog(
           }
           Spacer(Modifier.height(4.dp))
           Text(
-            text = "Never uploaded. Works even if you have 480p Hindi & partner has 1080p English.",
+            text = "Both have file? Never uploaded. Or stream your copy directly to partner below.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          if (!isSolo && !isJoin) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+              text = "Host Local Movie Delivery",
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              HostStreamMode.entries.forEach { sm ->
+                FilterChip(
+                  selected = hostStreamMode == sm,
+                  onClick = { hostStreamMode = sm },
+                  label = {
+                    Text(
+                      text = when (sm) {
+                        HostStreamMode.SYNC_ONLY -> "Both Have File (Sync Only)"
+                        HostStreamMode.LAN_HTTP_STREAM -> "Wi-Fi / Hotspot Stream (0 MB Data)"
+                        HostStreamMode.REMOTE_P2P_WEBRTC -> "Stream My Local Movie (Remote P2P)"
+                      },
+                      maxLines = 1,
+                    )
+                  },
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("host_stream_mode_${sm.name.lowercase()}"),
+                )
+              }
+            }
+            if (hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+              Spacer(Modifier.height(6.dp))
+              Text(
+                text = "Remote Quality (Slow-Net Safe)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              HostStreamQualitySelector(
+                selected = streamQuality,
+                onSelect = { streamQuality = it },
+              )
+            }
+          }
         }
         WatchMode.YOUTUBE -> {
           OutlinedTextField(
@@ -207,13 +258,27 @@ fun RoomSetupDialog(
               linkInput = it
               errorText = ""
             },
-            label = { Text("YouTube Video URL or ID") },
+            label = { Text("YouTube URL, Shorts, Live, or Share Text") },
             placeholder = { Text("https://youtu.be/...") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("youtube_url_input"),
+          )
+          Spacer(Modifier.height(6.dp))
+          FilterChip(
+            selected = false,
+            onClick = {
+              val clip = onPasteFromClipboard()
+              if (clip.isNotBlank()) {
+                linkInput = clip
+                errorText = ""
+              }
+            },
+            label = { Text("Paste Link") },
+            leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
+            modifier = Modifier.testTag("room_paste_youtube_chip"),
           )
         }
         WatchMode.DIRECT_URL -> {
@@ -230,6 +295,20 @@ fun RoomSetupDialog(
             modifier = Modifier
               .fillMaxWidth()
               .testTag("direct_url_input"),
+          )
+          Spacer(Modifier.height(6.dp))
+          FilterChip(
+            selected = false,
+            onClick = {
+              val clip = onPasteFromClipboard()
+              if (clip.isNotBlank()) {
+                linkInput = clip
+                errorText = ""
+              }
+            },
+            label = { Text("Paste Link") },
+            leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
+            modifier = Modifier.testTag("room_paste_direct_chip"),
           )
         }
       }
@@ -398,6 +477,8 @@ fun RoomSetupDialog(
             transportMode,
             lanIp.trim(),
             controlPolicy,
+            if (watchMode == WatchMode.LOCAL && !isSolo && !isJoin) hostStreamMode else HostStreamMode.SYNC_ONLY,
+            streamQuality,
           )
         },
         modifier = Modifier

@@ -19,33 +19,11 @@ import androidx.compose.ui.viewinterop.AndroidView
  * Safe YouTube video ID extractor supporting watch, youtu.be, shorts, live, and embed URLs.
  */
 object YouTubeUrlParser {
-  private val VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
+  fun extractVideoId(raw: String): String? =
+    com.example.cinema.SmartMediaBrain.extractYouTubeVideoId(raw)
 
-  fun extractVideoId(raw: String): String? {
-    val input = raw.trim()
-    if (input.isEmpty()) return null
-    if (VIDEO_ID_REGEX.matches(input)) return input
-
-    val patterns = listOf(
-      Regex("""[?&]v=([A-Za-z0-9_-]{11})"""),
-      Regex("""youtu\.be/([A-Za-z0-9_-]{11})"""),
-      Regex("""youtube\.com/embed/([A-Za-z0-9_-]{11})"""),
-      Regex("""youtube\.com/shorts/([A-Za-z0-9_-]{11})"""),
-      Regex("""youtube\.com/live/([A-Za-z0-9_-]{11})"""),
-    )
-    for (p in patterns) {
-      val match = p.find(input)
-      if (match != null) return match.groupValues[1]
-    }
-    return null
-  }
-
-  fun isSafeDirectUrl(raw: String): Boolean {
-    val trimmed = raw.trim()
-    return (trimmed.startsWith("https://", ignoreCase = true) ||
-      trimmed.startsWith("http://", ignoreCase = true)) &&
-      !trimmed.contains(' ')
-  }
+  fun isSafeDirectUrl(raw: String): Boolean =
+    com.example.cinema.SmartMediaBrain.isSafeHttpUrl(raw)
 }
 
 class YouTubeBridge(

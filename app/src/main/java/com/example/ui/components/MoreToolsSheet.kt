@@ -92,6 +92,9 @@ fun MoreToolsSheet(
   onOpenRating: () -> Unit,
   onTogglePortraitTheater: () -> Unit,
   onOpenQuickType: () -> Unit,
+  slowNetAntiBuffer: Boolean = false,
+  onToggleSlowNetAntiBuffer: () -> Unit = {},
+  onOpenChangeVideo: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   Surface(
@@ -227,6 +230,23 @@ fun MoreToolsSheet(
         onClick = { onDismiss(); onOpenSleepTimer() },
         tag = "tool_sleep_timer",
       )
+      ToolRow(
+        icon = Icons.Rounded.Tune,
+        title = if (slowNetAntiBuffer) "Slow Internet Mode (ON)" else "Slow Internet Mode (Anti-Buffer)",
+        subtitle = "4.5s startup / 7s rebuffer cushion (24MB safe)",
+        highlighted = slowNetAntiBuffer,
+        onClick = { onToggleSlowNetAntiBuffer(); onDismiss() },
+        tag = "tool_slow_net_mode",
+      )
+      if (canControlPlayback) {
+        ToolRow(
+          icon = Icons.Rounded.FastForward,
+          title = "Change Video / Paste Link",
+          subtitle = "Load a different YouTube or direct link",
+          onClick = { onDismiss(); onOpenChangeVideo() },
+          tag = "tool_change_video",
+        )
+      }
       ToolRow(
         icon = Icons.Rounded.BookmarkAdd,
         title = "Scene Bookmarks",

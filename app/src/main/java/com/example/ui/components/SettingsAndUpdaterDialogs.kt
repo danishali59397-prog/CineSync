@@ -76,7 +76,13 @@ fun SettingsDialog(
   deviceRamLabel: String = "",
   cacheSizeLabel: String = "0.0 MB",
   customQuickReplies: List<String> = QuickRepliesCodec.DEFAULTS,
+  currentSlowNetAntiBuffer: Boolean = false,
+  currentTurnUrl: String = "",
+  currentTurnUsername: String = "",
+  currentTurnCredential: String = "",
   onSave: (name: String, broker: String, repo: String, autoPip: Boolean) -> Unit,
+  onSaveTurnConfig: (url: String, username: String, credential: String) -> Unit = { _, _, _ -> },
+  onToggleSlowNetAntiBuffer: (Boolean) -> Unit = {},
   onSelectMoodTheme: (CinemaMoodTheme) -> Unit = {},
   onToggleHaptics: (Boolean) -> Unit = {},
   onSelectTurboLiteMode: (TurboLiteMode) -> Unit = {},
@@ -92,6 +98,9 @@ fun SettingsDialog(
   var broker by remember(currentBroker) { mutableStateOf(currentBroker) }
   var repo by remember(currentRepo) { mutableStateOf(currentRepo.ifBlank { BuildConfig.GITHUB_REPO }) }
   var autoPip by remember(currentAutoPip) { mutableStateOf(currentAutoPip) }
+  var turnUrl by remember(currentTurnUrl) { mutableStateOf(currentTurnUrl) }
+  var turnUser by remember(currentTurnUsername) { mutableStateOf(currentTurnUsername) }
+  var turnCred by remember(currentTurnCredential) { mutableStateOf(currentTurnCredential) }
 
   Surface(
     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -198,6 +207,62 @@ fun SettingsDialog(
           checked = currentHapticsEnabled,
           onCheckedChange = onToggleHaptics,
           modifier = Modifier.testTag("settings_haptics_switch"),
+        )
+      }
+
+      Spacer(Modifier.height(10.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Slow Internet Mode (Anti-Buffer)", style = MaterialTheme.typography.titleSmall)
+          Text(
+            "Buffers 4.5s upfront / 7s rebuffer (keeps 24MB low-RAM cap) so 3G/4G plays smoothly.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = currentSlowNetAntiBuffer,
+          onCheckedChange = onToggleSlowNetAntiBuffer,
+          modifier = Modifier.testTag("settings_slow_net_switch"),
+        )
+      }
+
+      Spacer(Modifier.height(12.dp))
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      Spacer(Modifier.height(10.dp))
+      Text("Optional TURN Relay (Remote P2P NAT Bypass)", style = MaterialTheme.typography.titleSmall)
+      Spacer(Modifier.height(4.dp))
+      OutlinedTextField(
+        value = turnUrl,
+        onValueChange = { turnUrl = it },
+        label = { Text("TURN URL (turn: or turns:)") },
+        placeholder = { Text("turn:openrelay.metered.ca:80") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("settings_turn_url_input"),
+      )
+      Spacer(Modifier.height(6.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+          value = turnUser,
+          onValueChange = { turnUser = it },
+          label = { Text("TURN User") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.weight(1f),
+        )
+        OutlinedTextField(
+          value = turnCred,
+          onValueChange = { turnCred = it },
+          label = { Text("TURN Password") },
+          singleLine = true,
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.weight(1f),
         )
       }
 
@@ -309,6 +374,7 @@ fun SettingsDialog(
         OutlinedButton(
           onClick = {
             onSave(name, broker, repo, autoPip)
+            onSaveTurnConfig(turnUrl, turnUser, turnCred)
             onOpenUpdater()
           },
           modifier = Modifier
@@ -323,6 +389,7 @@ fun SettingsDialog(
         Button(
           onClick = {
             onSave(name, broker, repo, autoPip)
+            onSaveTurnConfig(turnUrl, turnUser, turnCred)
             onDismiss()
           },
           modifier = Modifier

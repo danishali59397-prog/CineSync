@@ -155,6 +155,24 @@ import com.example.ui.theme.GlassPillSurface
 import com.example.ui.theme.LockGreen
 import com.example.ui.theme.OledObsidian
 import com.example.ui.theme.SyncCyan
+import com.example.cinema.CinemaSoundType
+import com.example.cinema.HighlightSpark
+import com.example.cinema.SmartMediaBrain
+import com.example.cinema.SyncComboDetector
+import com.example.model.HostStreamMode
+import com.example.model.StreamQualityPreset
+import com.example.stream.TurnServerConfig
+import com.example.stream.WebRtcP2pHandle
+import com.example.stream.WebRtcP2pVideoHost
+import com.example.sync.CooperativeHoldState
+import com.example.ui.components.CinemaSoundboardStrip
+import com.example.ui.components.HostStreamQualitySelector
+import com.example.ui.components.NatFallbackCard
+import com.example.ui.components.SeekbarHighlightSparks
+import com.example.ui.components.SmartHoldBanner
+import com.example.ui.components.SyncComboBurstOverlay
+import com.example.ui.components.SyncPulseBadge
+import com.example.ui.components.YouTubeBlockedCard
 import com.example.ui.theme.WarnAmber
 import kotlinx.coroutines.delay
 
@@ -267,6 +285,32 @@ fun PlayerRoomScreen(
   onOpenMoreTools: () -> Unit = {},
   showQuickTypeBarRequest: Boolean = false,
   onConsumeQuickTypeRequest: () -> Unit = {},
+  // V5 Host-Only Streaming + Smart Brain + Cinema Fun Props
+  webrtcHandle: WebRtcP2pHandle? = null,
+  turnConfig: TurnServerConfig = TurnServerConfig(),
+  activeStreamQuality: StreamQualityPreset = StreamQualityPreset.SMOOTH_480P,
+  natBlocked: Boolean = false,
+  youtubeErrorInfo: SmartMediaBrain.YouTubeErrorInfo? = null,
+  cooperativeHold: CooperativeHoldState = CooperativeHoldState(),
+  activeCombo: SyncComboDetector.ComboEvent? = null,
+  highlightSparks: List<HighlightSpark> = emptyList(),
+  soundboardMuted: Boolean = false,
+  soundboardCooldownSec: Int = 0,
+  isInSyncPulse: Boolean = true,
+  showDurationMismatchSlider: Boolean = false,
+  onWebRtcSignal: (String, String) -> Unit = { _, _ -> },
+  onWebRtcPlaybackState: (String, Long, Long) -> Unit = { _, _, _ -> },
+  onWebRtcNetworkStats: (Long, Double) -> Unit = { _, _ -> },
+  onWebRtcNatBlocked: () -> Unit = {},
+  onDismissNatBlocked: () -> Unit = {},
+  onOpenSettings: () -> Unit = {},
+  onOpenChangeVideo: () -> Unit = {},
+  onPlayAnywayFromHold: () -> Unit = {},
+  onPlaySoundboard: (CinemaSoundType) -> Unit = {},
+  onToggleSoundboardMute: () -> Unit = {},
+  onForceResync: () -> Unit = {},
+  onSceneOffsetChange: (Long) -> Unit = {},
+  onSelectStreamQuality: (StreamQualityPreset) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -471,7 +515,20 @@ fun PlayerRoomScreen(
           .background(ComposeColor.Black)
           .onSizeChanged { containerSize = it },
       ) {
-        if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
+        if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC && webrtcHandle != null) {
+          WebRtcP2pVideoHost(
+            isHost = session.isHost,
+            hostMovieUri = session.mediaRef,
+            qualityPreset = activeStreamQuality,
+            turnConfig = turnConfig,
+            handle = webrtcHandle,
+            onSignal = onWebRtcSignal,
+            onPlaybackState = onWebRtcPlaybackState,
+            onNetworkStats = onWebRtcNetworkStats,
+            onNatBlocked = onWebRtcNatBlocked,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
           YouTubePlayerHost(
             videoId = session.mediaRef,
             handle = ytHandle,
@@ -583,11 +640,18 @@ fun PlayerRoomScreen(
         if (!cinemaFocusMode) {
           FloatingReactionsLayer(particles = reactions, modifier = Modifier.fillMaxSize())
         }
+        if (activeCombo != null) {
+          SyncComboBurstOverlay(
+            combo = activeCombo,
+            turboLiteEnabled = turboLiteEnabled,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
         if (pointerRipples.isNotEmpty()) {
           ScreenPointerOverlay(ripples = pointerRipples, modifier = Modifier.fillMaxSize())
         }
 
-        // Tap gesture layer inside 16:9 frame
+        // Tap + MX/VLC Brightness/Volume Gesture layer inside 16:9 frame (disabled in Pointer Mode!)
         Box(
           modifier = Modifier
             .fillMaxSize()
@@ -617,6 +681,34 @@ fun PlayerRoomScreen(
                     doubleTapFeedback = "+10s"
                   } else {
                     onPlayPauseClick()
+                  }
+                },
+              )
+            }
+            .pointerInput(isLocked, pointerModeEnabled, containerSize) {
+              if (isLocked || pointerModeEnabled) return@pointerInput
+              var startX = 0f
+              detectVerticalDragGestures(
+                onDragStart = { start -> startX = start.x },
+                onVerticalDrag = { _, dragAmount ->
+                  val delta = -dragAmount / containerSize.height.coerceAtLeast(1)
+                  if (startX < containerSize.width * 0.5f) {
+                    val next = (brightnessFraction + delta * 1.4f).coerceIn(0.05f, 1f)
+                    brightnessFraction = next
+                    (context as? Activity)?.window?.let { win ->
+                      val lp = win.attributes
+                      lp.screenBrightness = next
+                      win.attributes = lp
+                    }
+                    gestureHudLabel = "Brightness"
+                    gestureHudProgress = next
+                  } else if (audioManager != null) {
+                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val frac = (curVol.toFloat() / maxVol + delta * 1.8f).coerceIn(0f, 1f)
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (frac * maxVol).toInt(), 0)
+                    gestureHudLabel = "Volume"
+                    gestureHudProgress = frac
                   }
                 },
               )
@@ -742,6 +834,45 @@ fun PlayerRoomScreen(
             )
           }
         }
+
+        SmartHoldBanner(
+          state = cooperativeHold,
+          onPlayAnyway = onPlayAnywayFromHold,
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 8.dp, start = 10.dp, end = 10.dp),
+        )
+
+        if (natBlocked && session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+          NatFallbackCard(
+            onSwitchToLink = onOpenChangeVideo,
+            onOpenSettings = onOpenSettings,
+            onDismiss = onDismissNatBlocked,
+            modifier = Modifier.align(Alignment.Center),
+          )
+        } else if (youtubeErrorInfo != null && session.watchMode == WatchMode.YOUTUBE) {
+          YouTubeBlockedCard(
+            errorInfo = youtubeErrorInfo,
+            onChangeVideo = onOpenChangeVideo,
+            modifier = Modifier.align(Alignment.Center),
+          )
+        }
+
+        if (gestureHudLabel.isNotEmpty()) {
+          Surface(
+            color = GlassPillSurface,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
+          ) {
+            Text(
+              text = "$gestureHudLabel ${(gestureHudProgress * 100).toInt()}%",
+              style = MaterialTheme.typography.labelSmall,
+              color = ComposeColor.White,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+          }
+        }
       }
 
       // Clean Seekbar + Bright Rotate/Fullscreen Strip right under the 16:9 frame
@@ -756,14 +887,25 @@ fun PlayerRoomScreen(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Box(modifier = Modifier.weight(1f)) {
-            IsolatedSeekBar(
-              exoPlayer = exoPlayer,
-              watchMode = session.watchMode,
-              ytPositionMs = ytPositionMs,
-              ytDurationMs = ytDurationMs,
-              enabled = canControlPlayback && session.mediaRef.isNotBlank(),
-              onSeekTo = onSeekTo,
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+              SeekbarHighlightSparks(
+                sparks = highlightSparks,
+                durationMs = if (session.watchMode == WatchMode.YOUTUBE || session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+                  ytDurationMs
+                } else {
+                  syncMetrics.localDurationMs
+                },
+                modifier = Modifier.padding(horizontal = 42.dp),
+              )
+              IsolatedSeekBar(
+                exoPlayer = exoPlayer,
+                watchMode = if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) WatchMode.YOUTUBE else session.watchMode,
+                ytPositionMs = ytPositionMs,
+                ytDurationMs = ytDurationMs,
+                enabled = canControlPlayback && (session.mediaRef.isNotBlank() || session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC),
+                onSeekTo = onSeekTo,
+              )
+            }
           }
           Spacer(Modifier.width(6.dp))
           Surface(
@@ -900,6 +1042,58 @@ fun PlayerRoomScreen(
                 )
               }
             }
+            // One-tap Sync Pulse Badge in Portrait
+            SyncPulseBadge(
+              inSync = isInSyncPulse,
+              rttMs = syncMetrics.rttMs,
+              onClick = onForceResync,
+            )
+          }
+
+          // 0 KB Procedural Cinema Soundboard strip
+          CinemaSoundboardStrip(
+            isMuted = soundboardMuted,
+            cooldownSec = soundboardCooldownSec,
+            onPlaySound = onPlaySoundboard,
+            onToggleMute = onToggleSoundboardMute,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+          )
+
+          // Auto-shown Slow-Net Quality Selector during Host P2P Stream
+          if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC && session.isHost) {
+            HostStreamQualitySelector(
+              selected = activeStreamQuality,
+              onSelect = onSelectStreamQuality,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+            )
+          }
+
+          // Auto-shown Local Duration Mismatch Offset Slider (> 8s difference)
+          if (showDurationMismatchSlider && session.watchMode == WatchMode.LOCAL) {
+            Surface(
+              color = WarnAmber.copy(alpha = 0.12f),
+              border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.45f)),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+              Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Text(
+                  text = "Different movie lengths detected • Sync Offset: ${String.format(java.util.Locale.US, "%+.1fs", syncMetrics.userSceneOffsetMs / 1000.0)}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = WarnAmber,
+                )
+                Slider(
+                  value = syncMetrics.userSceneOffsetMs.toFloat().coerceIn(-15_000f, 15_000f),
+                  onValueChange = { raw ->
+                    val snapped = (Math.round(raw / 500.0) * 500L)
+                    onSceneOffsetChange(snapped)
+                  },
+                  valueRange = -15_000f..15_000f,
+                  steps = 59,
+                  modifier = Modifier.testTag("auto_mismatch_offset_slider"),
+                )
+              }
+            }
           }
 
           if (isRecordingVoice) {
@@ -994,7 +1188,20 @@ fun PlayerRoomScreen(
       .background(letterboxBg)
       .onSizeChanged { containerSize = it },
   ) {
-    if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
+    if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC && webrtcHandle != null) {
+      WebRtcP2pVideoHost(
+        isHost = session.isHost,
+        hostMovieUri = session.mediaRef,
+        qualityPreset = activeStreamQuality,
+        turnConfig = turnConfig,
+        handle = webrtcHandle,
+        onSignal = onWebRtcSignal,
+        onPlaybackState = onWebRtcPlaybackState,
+        onNetworkStats = onWebRtcNetworkStats,
+        onNatBlocked = onWebRtcNatBlocked,
+        modifier = Modifier.fillMaxSize(),
+      )
+    } else if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
       YouTubePlayerHost(
         videoId = session.mediaRef,
         handle = ytHandle,
@@ -1058,8 +1265,8 @@ fun PlayerRoomScreen(
             },
           )
         }
-        .pointerInput(isLocked, containerSize) {
-          if (isLocked) return@pointerInput
+        .pointerInput(isLocked, pointerModeEnabled, containerSize) {
+          if (isLocked || pointerModeEnabled) return@pointerInput
           var startX = 0f
           detectVerticalDragGestures(
             onDragStart = { start -> startX = start.x },
@@ -1110,9 +1317,39 @@ fun PlayerRoomScreen(
     if (!cinemaFocusMode) {
       FloatingReactionsLayer(particles = reactions, modifier = Modifier.fillMaxSize())
     }
+    if (activeCombo != null) {
+      SyncComboBurstOverlay(
+        combo = activeCombo,
+        turboLiteEnabled = turboLiteEnabled,
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
     if (pointerRipples.isNotEmpty()) {
       ScreenPointerOverlay(ripples = pointerRipples, modifier = Modifier.fillMaxSize())
     }
+
+    if (natBlocked && session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+      NatFallbackCard(
+        onSwitchToLink = onOpenChangeVideo,
+        onOpenSettings = onOpenSettings,
+        onDismiss = onDismissNatBlocked,
+        modifier = Modifier.align(Alignment.Center),
+      )
+    } else if (youtubeErrorInfo != null && session.watchMode == WatchMode.YOUTUBE) {
+      YouTubeBlockedCard(
+        errorInfo = youtubeErrorInfo,
+        onChangeVideo = onOpenChangeVideo,
+        modifier = Modifier.align(Alignment.Center),
+      )
+    }
+
+    SmartHoldBanner(
+      state = cooperativeHold,
+      onPlayAnyway = onPlayAnywayFromHold,
+      modifier = Modifier
+        .align(Alignment.TopCenter)
+        .padding(top = 86.dp),
+    )
 
     if (pointerModeEnabled && !isLocked) {
       Surface(
@@ -1520,13 +1757,31 @@ fun PlayerRoomScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Box(modifier = Modifier.weight(1f)) {
-              IsolatedSeekBar(
-                exoPlayer = exoPlayer,
-                watchMode = session.watchMode,
-                ytPositionMs = ytPositionMs,
-                ytDurationMs = ytDurationMs,
-                enabled = canControlPlayback,
-                onSeekTo = onSeekTo,
+              Column(modifier = Modifier.fillMaxWidth()) {
+                SeekbarHighlightSparks(
+                  sparks = highlightSparks,
+                  durationMs = if (session.watchMode == WatchMode.YOUTUBE || session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
+                    ytDurationMs
+                  } else {
+                    syncMetrics.localDurationMs
+                  },
+                  modifier = Modifier.padding(horizontal = 42.dp),
+                )
+                IsolatedSeekBar(
+                  exoPlayer = exoPlayer,
+                  watchMode = if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) WatchMode.YOUTUBE else session.watchMode,
+                  ytPositionMs = ytPositionMs,
+                  ytDurationMs = ytDurationMs,
+                  enabled = canControlPlayback,
+                  onSeekTo = onSeekTo,
+                )
+              }
+            }
+            if (!session.isSolo) {
+              SyncPulseBadge(
+                inSync = isInSyncPulse,
+                rttMs = syncMetrics.rttMs,
+                onClick = onForceResync,
               )
             }
             if (!session.isSolo && !cinemaFocusMode) {

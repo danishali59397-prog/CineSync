@@ -32,6 +32,24 @@ enum class VideoResizeOption(val label: String) {
   STRETCH("Stretch"),
 }
 
+enum class HostStreamMode(val label: String) {
+  SYNC_ONLY("Both Have File"),
+  LAN_HTTP_STREAM("Wi-Fi / Hotspot (0 MB)"),
+  REMOTE_P2P_WEBRTC("Remote P2P Stream"),
+}
+
+enum class StreamQualityPreset(
+  val label: String,
+  val maxBitrateKbps: Int,
+  val scaleDownBy: Double,
+  val approxHeight: Int,
+) {
+  AUTO("Auto", 650, 1.5, 480),
+  LOW_360P("360p Low-Data", 350, 2.0, 360),
+  SMOOTH_480P("480p Smooth", 650, 1.5, 480),
+  HD_720P("720p HD", 1500, 1.0, 720),
+}
+
 enum class SyncEventType {
   JOIN,
   LEAVE,
@@ -68,6 +86,15 @@ enum class SyncEventType {
   PRESENCE_BEAT,
   LEAVE_BYE,
   ROOM_SYNC_STATE,
+  HOST_STREAM_OFFER,
+  WEBRTC_OFFER,
+  WEBRTC_ANSWER,
+  WEBRTC_ICE,
+  SYNC_PING,
+  SYNC_PONG,
+  SMART_HOLD,
+  SMART_RESUME,
+  SOUNDBOARD,
 }
 
 @Immutable
@@ -139,6 +166,8 @@ data class RoomSession(
   val mediaRef: String = "",
   val mediaTitle: String = "",
   val controlPolicy: ControlPolicy = ControlPolicy.EVERYONE,
+  val hostStreamMode: HostStreamMode = HostStreamMode.SYNC_ONLY,
+  val streamQuality: StreamQualityPreset = StreamQualityPreset.SMOOTH_480P,
 ) {
   companion object {
     const val DEFAULT_LAN_PORT = 45454
