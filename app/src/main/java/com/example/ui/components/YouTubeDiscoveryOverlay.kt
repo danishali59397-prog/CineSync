@@ -91,7 +91,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val CinemaIndigo = Color(0xFF6366F1)
-private val PanelBg = Color(0xE80C111C)
+private val PanelBg = Color(0xFF0B0F1A)
 private val HandleBg = Color(0xCC131926)
 private val HandleBorder = Color(0x806366F1)
 private val RowDivider = Color(0x1FFFFFFF)
@@ -425,7 +425,22 @@ private fun DiscoveryPanelContent(
 
   val smartLink = remember(queryField.text) { DiscoverySmartLink.detect(queryField.text) }
 
+  var webBrowserExpanded by remember { mutableStateOf(false) }
+
   Column(modifier = Modifier.fillMaxSize()) {
+    if (activeTab == 2) {
+      com.example.flagship.WebStreamSnifferSheet(
+        visible = true,
+        isExpanded = webBrowserExpanded,
+        onToggleExpand = { webBrowserExpanded = !webBrowserExpanded },
+        onPlayStream = { stream ->
+          onPlayDirectLink(stream.url, stream.title)
+        },
+        onDismiss = { activeTab = 0 },
+        modifier = Modifier.fillMaxSize(),
+      )
+      return@Column
+    }
     // Compact top bar: search input + close button
     Row(
       modifier = Modifier
@@ -623,17 +638,6 @@ private fun DiscoveryPanelContent(
           )
         }
       }
-    }
-
-    if (activeTab == 2) {
-      com.example.flagship.WebStreamSnifferSheet(
-        visible = true,
-        onPlayStream = { stream ->
-          onPlayDirectLink(stream.url, stream.title)
-        },
-        onDismiss = { activeTab = 0 },
-      )
-      return
     }
 
     HorizontalDivider(color = RowDivider, thickness = 0.6.dp, modifier = Modifier.padding(top = 4.dp))

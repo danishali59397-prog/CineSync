@@ -14,11 +14,12 @@ data class DetectedStream(
   val isHls: Boolean,
   val referer: String = "",
   val userAgent: String = "",
+  val cookie: String = "",
   val title: String = "",
 )
 
 /**
- * Filters intercepted WebView requests to detect playable `.m3u8` (HLS) and `.mp4` streams
+ * Filters intercepted WebView requests to detect playable `.m3u8` (HLS), `.mp4`, `.mkv`, and `.webm` streams
  * while ignoring ads, trackers, and tiny media segments.
  */
 object StreamSnifferFilter {
@@ -41,6 +42,7 @@ object StreamSnifferFilter {
     requestHeaders: Map<String, String> = emptyMap(),
     pageUrl: String = "",
     pageTitle: String = "",
+    cookie: String = "",
   ): DetectedStream? {
     val cleanUrl = rawUrl.trim()
     if (cleanUrl.isEmpty()) return null
@@ -53,7 +55,9 @@ object StreamSnifferFilter {
 
     val isHls = pathOnly.endsWith(".m3u8") || lower.contains(".m3u8?")
     val isMp4 = pathOnly.endsWith(".mp4") || lower.contains(".mp4?")
-    if (!isHls && !isMp4) return null
+    val isMkv = pathOnly.endsWith(".mkv") || lower.contains(".mkv?")
+    val isWebm = pathOnly.endsWith(".webm") || lower.contains(".webm?")
+    if (!isHls && !isMp4 && !isMkv && !isWebm) return null
 
     // Ignore obvious tiny preview/ad clips
     if (lower.contains("preview") && lower.contains("thumb")) return null
@@ -68,7 +72,12 @@ object StreamSnifferFilter {
       ?: ""
     val label = pageTitle.trim().takeIf { it.isNotBlank() }
       ?: cleanUrl.substringBefore('?').substringAfterLast('/').ifBlank {
-        if (isHls) "HLS Stream" else "MP4 Stream"
+        when {
+          isHls -> "HLS Stream"
+          isMkv -> "MKV Stream"
+          isWebm -> "WebM Stream"
+          else -> "MP4 Stream"
+        }
       }
 
     return DetectedStream(
@@ -76,6 +85,7 @@ object StreamSnifferFilter {
       isHls = isHls,
       referer = referer,
       userAgent = userAgent,
+      cookie = cookie,
       title = label.take(64),
     )
   }
