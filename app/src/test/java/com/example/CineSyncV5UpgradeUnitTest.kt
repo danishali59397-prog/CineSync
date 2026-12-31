@@ -188,13 +188,21 @@ class CineSyncV5UpgradeUnitTest {
     assertTrue(exoSeek is SmartSyncBrain.Decision.HardSeek)
     assertEquals(7_000L, (exoSeek as SmartSyncBrain.Decision.HardSeek).targetPosMs)
 
-    // YouTube only seeks > 2200ms
+    // YouTube only seeks > 3500ms with >= 8000ms cooldown (NEVER speed-nudges)
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 7_100L, localPosMs = 5_000L, isYouTube = true),
+      brain.evaluateDrift(expectedPosMs = 8_400L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 7_400L, localPosMs = 5_000L, isYouTube = true) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 8_600L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L) is SmartSyncBrain.Decision.HardSeek,
+    )
+    brain.markYouTubeSeek(10_000L)
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 17_999L),
+    )
+    assertTrue(
+      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 18_000L) is SmartSyncBrain.Decision.HardSeek,
     )
 
     // Duration mismatch slider (> 8000ms)

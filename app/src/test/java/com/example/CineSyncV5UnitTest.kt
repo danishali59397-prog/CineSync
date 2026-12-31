@@ -89,18 +89,18 @@ class CineSyncV5UnitTest {
     assertEquals("Zara", tracker.snapshot.partnerName)
     assertFalse(tracker.onPartnerPacket("partner_9", "Zara", nowMs = 7_000L))
 
-    // Timeout before 15s -> stays connected
-    assertFalse(tracker.evaluateTimeout(nowMs = 21_999L))
+    // Timeout before 22s -> stays connected (last seen at 7_000ms)
+    assertFalse(tracker.evaluateTimeout(nowMs = 28_999L))
     assertEquals(RoomPresenceStatus.CONNECTED, tracker.snapshot.status)
 
-    // Timeout at 15s -> transitions CONNECTED -> OFFLINE once
-    assertTrue(tracker.evaluateTimeout(nowMs = 22_000L))
+    // Timeout at 22s -> transitions CONNECTED -> OFFLINE once
+    assertTrue(tracker.evaluateTimeout(nowMs = 29_000L))
     assertEquals(RoomPresenceStatus.OFFLINE, tracker.snapshot.status)
     assertEquals("1/2", tracker.snapshot.countLabel)
-    assertFalse(tracker.evaluateTimeout(nowMs = 30_000L))
+    assertFalse(tracker.evaluateTimeout(nowMs = 40_000L))
 
     // Reconnect and explicit LEAVE_BYE
-    assertTrue(tracker.onPartnerPacket("partner_9", "Zara", nowMs = 31_000L))
+    assertTrue(tracker.onPartnerPacket("partner_9", "Zara", nowMs = 41_000L))
     assertTrue(tracker.onPartnerLeft("partner_9"))
     assertEquals(RoomPresenceStatus.OFFLINE, tracker.snapshot.status)
     assertFalse(tracker.onPartnerLeft("partner_9"))
@@ -115,16 +115,19 @@ class CineSyncV5UnitTest {
 
     // Reject self echo command
     assertFalse(tracker.acceptRemotePlaybackCommand("me_123", 10L))
-    // Accept increasing remote seq, drop duplicate/stale seq
+    // Accept increasing remote seq per sender, drop duplicate/stale seq from same sender
     assertTrue(tracker.acceptRemotePlaybackCommand("peer_1", 5L))
     assertFalse(tracker.acceptRemotePlaybackCommand("peer_1", 5L))
     assertFalse(tracker.acceptRemotePlaybackCommand("peer_1", 3L))
     assertTrue(tracker.acceptRemotePlaybackCommand("peer_1", 6L))
+    // A second peer with a lower seq counter MUST still be accepted
+    assertTrue(tracker.acceptRemotePlaybackCommand("peer_2", 1L))
+    assertFalse(tracker.acceptRemotePlaybackCommand("peer_2", 1L))
 
-    // Suppress window for YouTube/Exo callbacks
-    tracker.suppressLocalEventsFor(PartnerPresenceTracker.YT_SUPPRESS_MS, nowMs = 10_000L)
-    assertTrue(tracker.isLocalEventSuppressed(nowMs = 12_999L))
-    assertFalse(tracker.isLocalEventSuppressed(nowMs = 13_000L))
+    // Suppress window for YouTube/Exo callbacks (1800ms)
+    tracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, nowMs = 10_000L)
+    assertTrue(tracker.isLocalEventSuppressed(nowMs = 11_799L))
+    assertFalse(tracker.isLocalEventSuppressed(nowMs = 11_800L))
   }
 
   @Test

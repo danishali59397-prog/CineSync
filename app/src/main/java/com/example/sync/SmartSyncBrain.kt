@@ -4,12 +4,13 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import kotlin.math.abs
 
 /**
- * "Khud Samajhdar" self-healing Smart Sync Brain (pure-JVM testable):
+ * Self-healing Smart Sync Brain (pure-JVM testable):
  * - Rolling RTT calibration from SYNC_PING / SYNC_PONG every 15s.
  * - Automatic position compensation: compensatedPos = positionMs + (rttMs / 2).
  * - Zero-stutter micro-drift smoothing:
@@ -19,9 +20,9 @@ import kotlin.math.abs
  *                                    until |drift| < 150ms hysteresis release
  *         - |drift| > 1800ms      -> Single clean seek + "Synced ⚡" pill
  *     * YouTube IFrame:
- *         - Only hard-seek when |drift| > 2200ms (never micro-stutters).
+ *         - NEVER uses setPlaybackRate nudging.
+ *         - Only hard-seeks when |drift| > 3500ms AND >= 8000ms have elapsed since the last seek/scrub/join.
  * - Duration mismatch detector (> 8s triggers Sync Offset Slider).
- * - Cooperative buffering / call hold state helper.
  * - Exponential network-switch reconnect backoff (1s -> 2s -> 4s -> 8s).
  */
 class SmartSyncBrain {
@@ -37,11 +38,18 @@ class SmartSyncBrain {
     private set
   var isNudgingSpeed: Boolean = false
     private set
+  var lastYouTubeSeekAtMs: Long = 0L
+    private set
 
   fun reset() {
     rttWindow.clear()
     rollingRttMs = 0L
     isNudgingSpeed = false
+    lastYouTubeSeekAtMs = 0L
+  }
+
+  fun markYouTubeSeek(nowMs: Long) {
+    lastYouTubeSeekAtMs = nowMs
   }
 
   fun recordRttSample(rttMs: Long): Long {
@@ -63,13 +71,17 @@ class SmartSyncBrain {
     expectedPosMs: Long,
     localPosMs: Long,
     isYouTube: Boolean,
+    nowMs: Long = 0L,
   ): Decision {
     val drift = expectedPosMs - localPosMs
     val absDrift = abs(drift)
 
     if (isYouTube) {
+      // Strictly never speed-nudge YouTube IFrame; calm seek with 3500ms threshold + 8000ms cooldown.
       isNudgingSpeed = false
-      return if (absDrift > YT_HARD_SEEK_MS) {
+      val cooldownOk = nowMs <= 0L || lastYouTubeSeekAtMs <= 0L || (nowMs - lastYouTubeSeekAtMs) >= YT_SEEK_COOLDOWN_MS
+      return if (absDrift > YT_HARD_SEEK_MS && cooldownOk) {
+        if (nowMs > 0L) lastYouTubeSeekAtMs = nowMs
         Decision.HardSeek(targetPosMs = expectedPosMs.coerceAtLeast(0L), driftMs = drift)
       } else {
         Decision.Hold
@@ -114,11 +126,11 @@ class SmartSyncBrain {
     const val EXO_DEADZONE_MS = 200L
     const val EXO_SPEED_RELEASE_MS = 150L
     const val EXO_HARD_SEEK_MS = 1_800L
-    const val YT_HARD_SEEK_MS = 2_200L
+    const val YT_HARD_SEEK_MS = 3_500L
+    const val YT_SEEK_COOLDOWN_MS = 8_000L
     const val SPEED_CATCH_UP = 1.05f
     const val SPEED_SLOW_DOWN = 0.95f
     const val SPEED_NORMAL = 1.00f
-    const val BUFFER_HOLD_TRIGGER_MS = 4_000L
     const val DURATION_MISMATCH_SLIDER_THRESHOLD_MS = 8_000L
     private const val MAX_RTT_SAMPLES = 7
 
@@ -136,7 +148,7 @@ class SmartSyncBrain {
 }
 
 /**
- * Cooperative hold banner state ("Partner buffering..." / "Partner on a call...").
+ * Legacy banner state retained for API compatibility (never auto-triggered by audio focus or YouTube buffering).
  */
 data class CooperativeHoldState(
   val active: Boolean = false,
@@ -148,54 +160,61 @@ data class CooperativeHoldState(
 }
 
 /**
- * Monitors Wi-Fi <-> 4G/5G handovers via ConnectivityManager.NetworkCallback so
- * switching networks auto-reconnects the relay and resyncs without kicking the user out.
+ * Monitors the DEFAULT active network (Wi-Fi <-> 4G/5G handovers) via registerDefaultNetworkCallback.
+ * Ignores secondary/background network chatter and debounces transitions so the relay never flaps!
  */
 class NetworkSwitchMonitor(
   context: Context,
   private val onNetworkChanged: (networkLabel: String) -> Unit,
 ) {
   private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+  private val mainHandler = Handler(Looper.getMainLooper())
   private var callback: ConnectivityManager.NetworkCallback? = null
-  @Volatile private var lastNetworkKey: String = ""
+  private var pendingNotify: Runnable? = null
+  @Volatile private var lastTransportLabel: String = ""
 
   fun start() {
     if (callback != null || cm == null) return
     val cb = object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) {
         val label = classifyNetwork(network)
-        val key = "${network.hashCode()}_$label"
-        if (lastNetworkKey.isNotEmpty() && lastNetworkKey != key) {
-          Log.d(TAG, "Network switched -> $label")
-          onNetworkChanged(label)
-        }
-        lastNetworkKey = key
+        handleTransportChange(label)
       }
 
       override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
         val label = classifyCaps(caps)
-        val key = "${network.hashCode()}_$label"
-        if (lastNetworkKey.isNotEmpty() && lastNetworkKey != key) {
-          onNetworkChanged(label)
-        }
-        lastNetworkKey = key
+        handleTransportChange(label)
       }
     }
     try {
-      val req = NetworkRequest.Builder()
-        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        .build()
-      cm.registerNetworkCallback(req, cb)
+      cm.registerDefaultNetworkCallback(cb)
       callback = cb
     } catch (t: Throwable) {
-      Log.w(TAG, "NetworkCallback registration failed: ${t.message}")
+      Log.w(TAG, "DefaultNetworkCallback registration failed: ${t.message}")
     }
   }
 
+  private fun handleTransportChange(label: String) {
+    if (label == "Network") return
+    val prev = lastTransportLabel
+    lastTransportLabel = label
+    if (prev.isEmpty() || prev == label) return
+
+    pendingNotify?.let { mainHandler.removeCallbacks(it) }
+    val task = Runnable {
+      Log.d(TAG, "Default network switched: $prev -> $label")
+      onNetworkChanged(label)
+    }
+    pendingNotify = task
+    mainHandler.postDelayed(task, SWITCH_DEBOUNCE_MS)
+  }
+
   fun stop() {
+    pendingNotify?.let { mainHandler.removeCallbacks(it) }
+    pendingNotify = null
     val cb = callback ?: return
     callback = null
-    lastNetworkKey = ""
+    lastTransportLabel = ""
     runCatching { cm?.unregisterNetworkCallback(cb) }
   }
 
@@ -213,5 +232,6 @@ class NetworkSwitchMonitor(
 
   companion object {
     private const val TAG = "NetworkSwitchMonitor"
+    private const val SWITCH_DEBOUNCE_MS = 1_500L
   }
 }

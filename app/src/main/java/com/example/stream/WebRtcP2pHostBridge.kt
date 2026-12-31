@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -14,6 +15,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.model.StreamQualityPreset
@@ -147,6 +150,11 @@ fun WebRtcP2pVideoHost(
   onNatBlocked: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val latestOnSignal by rememberUpdatedState(onSignal)
+  val latestOnPlaybackState by rememberUpdatedState(onPlaybackState)
+  val latestOnNetworkStats by rememberUpdatedState(onNetworkStats)
+  val latestOnNatBlocked by rememberUpdatedState(onNatBlocked)
+
   DisposableEffect(Unit) {
     onDispose {
       handle.release()
@@ -182,6 +190,7 @@ fun WebRtcP2pVideoHost(
           ViewGroup.LayoutParams.MATCH_PARENT,
         )
         setBackgroundColor(Color.BLACK)
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
         settings.apply {
           javaScriptEnabled = true
           domStorageEnabled = false
@@ -215,10 +224,10 @@ fun WebRtcP2pVideoHost(
           }
         }
         val bridge = WebRtcJsBridge(
-          onSignal = { k, p -> post { onSignal(k, p) } },
-          onState = { st, pos, dur -> post { onPlaybackState(st, pos, dur) } },
-          onStats = { rtt, loss -> post { onNetworkStats(rtt, loss) } },
-          onNatBlocked = { post { onNatBlocked() } },
+          onSignal = { k, p -> post { latestOnSignal(k, p) } },
+          onState = { st, pos, dur -> post { latestOnPlaybackState(st, pos, dur) } },
+          onStats = { rtt, loss -> post { latestOnNetworkStats(rtt, loss) } },
+          onNatBlocked = { post { latestOnNatBlocked() } },
         )
         addJavascriptInterface(bridge, "CineSyncP2P")
         handle.webView = this

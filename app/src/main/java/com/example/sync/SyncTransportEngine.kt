@@ -286,6 +286,14 @@ class SyncTransportEngine {
 
   private fun connectRelay(slot: RelaySlot, initial: Boolean) {
     if (!running.get()) return
+    // Clean up any stale socket before opening a new one (prevents duplicate MQTT callbacks/subscriptions)
+    slot.keepAliveJob?.cancel()
+    slot.keepAliveJob = null
+    val previousSocket = slot.webSocket
+    slot.webSocket = null
+    if (previousSocket != null) {
+      runCatching { previousSocket.close(1000, "Reconnect") }
+    }
     slot.subscribed = false
     slot.statusText = if (initial) "Connecting…" else "Retrying…"
     synchronized(slot.bufferLock) { slot.streamBuffer = ByteArray(0) }
@@ -414,6 +422,8 @@ class SyncTransportEngine {
             ws.close(1000, err)
           } else {
             val wasAnyConnected = relaySlots.any { it.subscribed }
+            slot.reconnectJob?.cancel()
+            slot.reconnectJob = null
             slot.subscribed = true
             slot.statusText = "Connected"
             slot.lastError = ""
@@ -670,13 +680,21 @@ class SyncTransportEngine {
 
   private fun handleEncryptedEnvelope(envelope: String, sourceRelay: String) {
     val key = secretKey ?: return
-    val plaintext = RoomCrypto.decrypt(envelope, key, roomCode)
+    val plaintext = try {
+      RoomCrypto.decrypt(envelope, key, roomCode)
+    } catch (_: Throwable) {
+      null
+    }
     if (plaintext == null) {
       lastGlobalError = "$sourceRelay: decrypt mismatch"
       recordEventLabel("rx decrypt err")
       return
     }
-    val event = SyncJson.decodeEvent(plaintext)
+    val event = try {
+      SyncJson.decodeEvent(plaintext)
+    } catch (_: Throwable) {
+      null
+    }
     if (event == null) {
       lastGlobalError = "$sourceRelay: json err"
       recordEventLabel("rx json err")

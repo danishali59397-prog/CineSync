@@ -114,6 +114,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val updaterState by viewModel.updaterState.collectAsStateWithLifecycle()
   val ytPosMs by viewModel.ytPositionMs.collectAsStateWithLifecycle()
   val ytDurMs by viewModel.ytDurationMs.collectAsStateWithLifecycle()
+  val ytShowTapToResume by viewModel.ytShowTapToResume.collectAsStateWithLifecycle()
 
   // V3 Cinema Soul state
   val moodTheme by viewModel.moodTheme.collectAsStateWithLifecycle()
@@ -422,6 +423,8 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         onYtReady = viewModel::onYouTubeReady,
         onYtStateChanged = viewModel::onYouTubeStateChanged,
         onYtError = viewModel::onYouTubeError,
+        ytShowTapToResume = ytShowTapToResume,
+        onTapToResumeYouTube = viewModel::onTapToResumeYouTube,
         pointerModeEnabled = pointerModeEnabled,
         pointerRipples = pointerRipples,
         intermissionState = intermissionState,
