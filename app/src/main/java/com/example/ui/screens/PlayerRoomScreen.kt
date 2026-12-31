@@ -221,6 +221,8 @@ fun PlayerRoomScreen(
   syncMetrics: SyncMetrics,
   partnerName: String,
   partnerStatusPill: String,
+  nudgeBanner: com.example.ui.NudgeBanner? = null,
+  onDismissNudgeBanner: () -> Unit = {},
   incomingVoiceLabel: String,
   isRecordingVoice: Boolean,
   recordingElapsedSec: Int,
@@ -371,8 +373,6 @@ fun PlayerRoomScreen(
   var hudVisible by remember { mutableStateOf(true) }
   var showRelayDebug by remember { mutableStateOf(false) }
   var showQuickTypeBar by remember { mutableStateOf(false) }
-  var quickDraft by remember { mutableStateOf("") }
-  var quickSpoilerArmed by remember { mutableStateOf(false) }
   var portraitReplyingTo by remember { mutableStateOf<ChatMessage?>(null) }
   var portraitExtrasTrayOpen by remember { mutableStateOf(false) }
   var portraitFocusTick by remember { mutableIntStateOf(0) }
@@ -870,36 +870,58 @@ fun PlayerRoomScreen(
               }
             }
 
-            // Single non-overlapping top-center transient status toast (priority: Voice > Partner/Sync)
-            val toastText = if (session.isSolo) "" else incomingVoiceLabel.ifBlank { partnerStatusPill }
+            // Strictly eventId-keyed auto-dismiss so playback ticks NEVER restart the 2.2s timer
+            LaunchedEffect(nudgeBanner?.eventId) {
+              val currentId = nudgeBanner?.eventId ?: return@LaunchedEffect
+              delay(2_200L)
+              onDismissNudgeBanner()
+            }
+
+            // Single non-overlapping top-center transient status toast (priority: Voice > Nudge > Partner/Sync)
+            val toastText = if (session.isSolo) {
+              ""
+            } else {
+              incomingVoiceLabel
+                .ifBlank { nudgeBanner?.text.orEmpty() }
+                .ifBlank { partnerStatusPill }
+            }
+            val isNudgeToast = incomingVoiceLabel.isBlank() && nudgeBanner != null
             androidx.compose.animation.AnimatedVisibility(
               visible = toastText.isNotBlank(),
-              enter = fadeIn(tween(250)),
-              exit = fadeOut(tween(250)),
+              enter = fadeIn(tween(180)),
+              exit = fadeOut(tween(180)),
               modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = if (isLandscape) 58.dp else 8.dp, start = 16.dp, end = 16.dp),
             ) {
               val toastColor = when {
+                isNudgeToast -> SyncCyan
                 toastText.contains("joined", ignoreCase = true) || toastText.contains("Synced", ignoreCase = true) -> LockGreen
                 toastText.contains("left", ignoreCase = true) || toastText.contains("offline", ignoreCase = true) -> CinemaCoral
                 incomingVoiceLabel.isNotBlank() -> SyncCyan
                 else -> WarnAmber
               }
               Surface(
+                onClick = { onDismissNudgeBanner() },
                 color = GlassPillSurface,
-                border = BorderStroke(1.dp, toastColor.copy(alpha = 0.65f)),
+                border = BorderStroke(0.8.dp, toastColor.copy(alpha = 0.65f)),
                 shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.testTag("transient_status_toast"),
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .testTag("transient_status_toast"),
               ) {
-                Text(
-                  text = toastText,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = toastColor,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                )
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                  Text(
+                    text = toastText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = toastColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
               }
             }
 
@@ -1456,27 +1478,18 @@ fun PlayerRoomScreen(
             }
 
             CinemaTypingBar(
-              draft = quickDraft,
               quickReplies = customQuickReplies,
-              spoilerArmed = quickSpoilerArmed,
               hasAudioPermission = hasAudioPermission,
               onRequestAudioPermission = onRequestAudioPermission,
-              onDraftChange = {
-                quickDraft = it
-                onTypingChanged(it.isNotBlank())
-              },
-              onToggleSpoiler = { quickSpoilerArmed = !quickSpoilerArmed },
               onSend = { text, sp ->
                 onSendChatReply(text, sp, portraitReplyingTo)
-                quickDraft = ""
-                quickSpoilerArmed = false
                 portraitReplyingTo = null
-                onTypingChanged(false)
               },
               onQuickReplyTap = { phrase ->
                 onSendChatReply(phrase, false, portraitReplyingTo)
                 portraitReplyingTo = null
               },
+              onTypingChanged = onTypingChanged,
               applyImePadding = false,
               showQuickReplies = false,
               extrasTrayOpen = portraitExtrasTrayOpen,
@@ -2006,24 +2019,15 @@ fun PlayerRoomScreen(
 
       if (showQuickTypeBar && !showChatDrawer && !session.isSolo && !cinemaFocusMode) {
         CinemaTypingBar(
-          draft = quickDraft,
           quickReplies = customQuickReplies,
-          spoilerArmed = quickSpoilerArmed,
           hasAudioPermission = hasAudioPermission,
           onRequestAudioPermission = onRequestAudioPermission,
-          onDraftChange = {
-            quickDraft = it
-            onTypingChanged(it.isNotBlank())
-          },
-          onToggleSpoiler = { quickSpoilerArmed = !quickSpoilerArmed },
           onSend = { text, sp ->
             onSendSpoilerChat(text, sp)
-            quickDraft = ""
-            quickSpoilerArmed = false
-            onTypingChanged(false)
             showQuickTypeBar = false
           },
           onQuickReplyTap = { phrase -> onSendChat(phrase) },
+          onTypingChanged = onTypingChanged,
           applyImePadding = true,
           isFullscreenFloating = true,
           showQuickReplies = false,

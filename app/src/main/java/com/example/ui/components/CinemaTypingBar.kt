@@ -1,32 +1,25 @@
 package com.example.ui.components
 
 import android.content.Intent
-import android.graphics.Color as AndroidColor
-import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.text.Editable
-import android.text.InputFilter
-import android.text.InputType
-import android.text.TextWatcher
-import android.view.Gravity
-import android.view.inputmethod.EditorInfo
-import android.widget.EditText
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,9 +31,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Mic
@@ -54,23 +49,34 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.cinema.SpoilerChatCodec
 import com.example.model.ChatMessage
@@ -81,22 +87,24 @@ import com.example.ui.theme.OledSurfaceElevated
 import com.example.ui.theme.SyncCyan
 import com.example.ui.theme.VioletAccent
 
+private const val MAX_CHAT_DRAFT_LENGTH = 280
+
 /**
- * Translucent cinema chat input bar.
- * Enforces NO_EXTRACT_UI + NO_FULLSCREEN on the native EditText so landscape keyboards
- * never replace the movie with a white extract editor.
+ * Isolated Midnight Neo-Cinema chat input bar.
+ *
+ * Holds [TextFieldValue] and spoiler mode strictly locally via [rememberSaveable] so playback
+ * timestamp ticks and shared ViewModel UiState emissions can NEVER trigger an IME cursor race.
+ * Only notifies [onTypingChanged] when empty/non-empty status flips, and passes only the final
+ * trimmed string to [onSend].
  */
 @Composable
 fun CinemaTypingBar(
-  draft: String,
   quickReplies: List<String>,
-  spoilerArmed: Boolean,
   hasAudioPermission: Boolean,
   onRequestAudioPermission: () -> Unit,
-  onDraftChange: (String) -> Unit,
-  onToggleSpoiler: () -> Unit,
   onSend: (text: String, isSpoiler: Boolean) -> Unit,
   onQuickReplyTap: (String) -> Unit,
+  onTypingChanged: (Boolean) -> Unit = {},
   applyImePadding: Boolean = true,
   isFullscreenFloating: Boolean = false,
   showQuickReplies: Boolean = false,
@@ -109,20 +117,51 @@ fun CinemaTypingBar(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  val textColor = if (isFullscreenFloating) Color.White.toArgb() else MaterialTheme.colorScheme.onSurface.toArgb()
-  val hintColor = if (isFullscreenFloating) Color.White.copy(alpha = 0.62f).toArgb() else MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+  val keyboardController = LocalSoftwareKeyboardController.current
+  val focusRequester = remember { FocusRequester() }
+
+  // Strictly local IME state — completely decoupled from ViewModel/playback UiState ticks
+  var textFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+    mutableStateOf(TextFieldValue(""))
+  }
+  var spoilerArmed by rememberSaveable { mutableStateOf(false) }
   var isDictating by remember { mutableStateOf(false) }
   var isFocused by remember { mutableStateOf(false) }
-  var editTextRef by remember { mutableStateOf<EditText?>(null) }
+  var lastReportedTyping by remember { mutableStateOf(false) }
 
-  androidx.compose.runtime.LaunchedEffect(focusRequestTick) {
+  val textColor = if (isFullscreenFloating) Color.White else MaterialTheme.colorScheme.onSurface
+  val hintColor = if (isFullscreenFloating) {
+    Color.White.copy(alpha = 0.62f)
+  } else {
+    MaterialTheme.colorScheme.onSurfaceVariant
+  }
+
+  val latestValue by rememberUpdatedState(textFieldValue)
+  val latestOnTypingChanged by rememberUpdatedState(onTypingChanged)
+  val latestOnInputFocused by rememberUpdatedState(onInputFocused)
+
+  fun notifyTypingIfChanged(newText: String) {
+    val nowTyping = newText.isNotBlank()
+    if (nowTyping != lastReportedTyping) {
+      lastReportedTyping = nowTyping
+      latestOnTypingChanged(nowTyping)
+    }
+  }
+
+  fun submitMessage() {
+    val clean = textFieldValue.text.trim()
+    if (clean.isNotEmpty()) {
+      onSend(clean, spoilerArmed)
+      textFieldValue = TextFieldValue("")
+      spoilerArmed = false
+      notifyTypingIfChanged("")
+    }
+  }
+
+  LaunchedEffect(focusRequestTick) {
     if (focusRequestTick > 0) {
-      editTextRef?.let { et ->
-        et.requestFocus()
-        val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
-          as? android.view.inputmethod.InputMethodManager
-        imm?.showSoftInput(et, 0)
-      }
+      runCatching { focusRequester.requestFocus() }
+      keyboardController?.show()
     }
   }
 
@@ -154,8 +193,14 @@ fun CinemaTypingBar(
           ?.trim()
           .orEmpty()
         if (spoken.isNotEmpty()) {
-          val merged = if (draft.isBlank()) spoken else "${draft.trimEnd()} $spoken"
-          onDraftChange(merged.take(280))
+          val current = latestValue.text
+          val merged = (if (current.isBlank()) spoken else "${current.trimEnd()} $spoken")
+            .take(MAX_CHAT_DRAFT_LENGTH)
+          textFieldValue = TextFieldValue(
+            text = merged,
+            selection = TextRange(merged.length),
+          )
+          notifyTypingIfChanged(merged)
         }
       }
     }
@@ -190,12 +235,6 @@ fun CinemaTypingBar(
     }
   }
 
-  val latestDraft by androidx.compose.runtime.rememberUpdatedState(draft)
-  val latestSpoiler by androidx.compose.runtime.rememberUpdatedState(spoilerArmed)
-  val latestOnDraftChange by androidx.compose.runtime.rememberUpdatedState(onDraftChange)
-  val latestOnSend by androidx.compose.runtime.rememberUpdatedState(onSend)
-  val latestOnInputFocused by androidx.compose.runtime.rememberUpdatedState(onInputFocused)
-
   val containerModifier = if (applyImePadding) modifier.imePadding() else modifier
 
   Column(
@@ -218,10 +257,10 @@ fun CinemaTypingBar(
           Surface(
             onClick = { onQuickReplyTap(phrase) },
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+            border = BorderStroke(0.8.dp, OledBorder),
             shape = RoundedCornerShape(999.dp),
             modifier = Modifier
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("quick_reply_chip_$idx"),
           ) {
             Box(
@@ -243,8 +282,8 @@ fun CinemaTypingBar(
 
     AnimatedVisibility(
       visible = replyingTo != null,
-      enter = fadeIn(androidx.compose.animation.core.tween(160)) + expandVertically(),
-      exit = fadeOut(androidx.compose.animation.core.tween(140)) + shrinkVertically(),
+      enter = fadeIn(tween(160)) + expandVertically(),
+      exit = fadeOut(tween(140)) + shrinkVertically(),
     ) {
       val target = replyingTo
       if (target != null) {
@@ -349,104 +388,84 @@ fun CinemaTypingBar(
         }
 
         IconButton(
-          onClick = onToggleSpoiler,
+          onClick = { spoilerArmed = !spoilerArmed },
           modifier = Modifier.testTag("spoiler_toggle_button"),
         ) {
           Icon(
             imageVector = if (spoilerArmed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
             contentDescription = stringResource(R.string.cd_spoiler_toggle),
-            tint = if (spoilerArmed) MaterialTheme.colorScheme.error else if (isFullscreenFloating) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (spoilerArmed) {
+              MaterialTheme.colorScheme.error
+            } else if (isFullscreenFloating) {
+              Color.White.copy(alpha = 0.8f)
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            },
             modifier = Modifier.size(19.dp),
           )
         }
 
-        AndroidView(
-          factory = { ctx ->
-            EditText(ctx).also { editTextRef = it }.apply {
-              background = null
-              setSingleLine(!isFullscreenFloating)
-              maxLines = if (isFullscreenFloating) 2 else 1
-              setHorizontallyScrolling(!isFullscreenFloating)
-              filters = arrayOf(InputFilter.LengthFilter(280))
-              inputType = if (isFullscreenFloating) {
-                InputType.TYPE_CLASS_TEXT or
-                  InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
-                  InputType.TYPE_TEXT_FLAG_MULTI_LINE
-              } else {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-              }
-              imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-                EditorInfo.IME_FLAG_NO_FULLSCREEN or
-                EditorInfo.IME_ACTION_SEND
-              isCursorVisible = true
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching {
-                  val cursor = android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                    setSize(4, 38)
-                    setColor(IndigoAccent.toArgb())
-                  }
-                  textCursorDrawable = cursor
-                }
-              }
-              gravity = Gravity.CENTER_VERTICAL
-              textSize = 15f
-              setTextColor(textColor)
-              setHintTextColor(hintColor)
-              setBackgroundColor(AndroidColor.TRANSPARENT)
-              setPadding(6, 12, 6, 12)
-              hint = if (latestSpoiler) "Spoiler message…" else "Message partner…"
-
-              setOnFocusChangeListener { _, hasFocus ->
-                isFocused = hasFocus
-                if (hasFocus) latestOnInputFocused()
-              }
-              setOnClickListener {
-                latestOnInputFocused()
-              }
-
-              setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                  val clean = text?.toString()?.trim().orEmpty()
-                  if (clean.isNotEmpty()) {
-                    latestOnSend(clean, latestSpoiler)
-                  }
-                  true
-                } else {
-                  false
-                }
-              }
-
-              addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) {
-                  val value = s?.toString().orEmpty()
-                  if (value != latestDraft) {
-                    latestOnDraftChange(value)
-                  }
-                }
-              })
+        BasicTextField(
+          value = textFieldValue,
+          onValueChange = { incoming ->
+            val capped = if (incoming.text.length <= MAX_CHAT_DRAFT_LENGTH) {
+              incoming
+            } else {
+              val trimmed = incoming.text.take(MAX_CHAT_DRAFT_LENGTH)
+              incoming.copy(
+                text = trimmed,
+                selection = TextRange(
+                  incoming.selection.start.coerceIn(0, trimmed.length),
+                  incoming.selection.end.coerceIn(0, trimmed.length),
+                ),
+              )
             }
+            textFieldValue = capped
+            notifyTypingIfChanged(capped.text)
           },
-          update = { editText ->
-            editTextRef = editText
-            editText.setSingleLine(!isFullscreenFloating)
-            editText.maxLines = if (isFullscreenFloating) 2 else 1
-            editText.setHorizontallyScrolling(!isFullscreenFloating)
-            editText.setTextColor(textColor)
-            editText.setHintTextColor(hintColor)
-            editText.isCursorVisible = true
-            editText.hint = if (spoilerArmed) "Spoiler message…" else "Message partner…"
-            val current = editText.text?.toString().orEmpty()
-            if (current != draft) {
-              editText.setText(draft)
-              editText.setSelection(draft.length)
+          singleLine = false,
+          minLines = 1,
+          maxLines = 3,
+          textStyle = TextStyle(
+            color = textColor,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+          ),
+          cursorBrush = SolidColor(IndigoAccent),
+          keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.Sentences,
+            imeAction = ImeAction.Send,
+          ),
+          keyboardActions = KeyboardActions(
+            onSend = { submitMessage() },
+          ),
+          decorationBox = { innerTextField ->
+            Box(
+              contentAlignment = Alignment.CenterStart,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            ) {
+              if (textFieldValue.text.isEmpty()) {
+                Text(
+                  text = if (spoilerArmed) "Spoiler message…" else "Message partner…",
+                  color = hintColor,
+                  fontSize = 15.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              innerTextField()
             }
           },
           modifier = Modifier
             .weight(1f)
-            .heightIn(min = 48.dp, max = if (isFullscreenFloating) 72.dp else 48.dp)
+            .heightIn(min = 48.dp)
+            .focusRequester(focusRequester)
+            .onFocusChanged { state ->
+              isFocused = state.isFocused
+              if (state.isFocused) latestOnInputFocused()
+            }
             .testTag("cinema_typing_input"),
         )
 
@@ -469,10 +488,7 @@ fun CinemaTypingBar(
             .size(48.dp)
             .clip(CircleShape)
             .background(brush = sendBrush, shape = CircleShape)
-            .clickable {
-              val clean = draft.trim()
-              if (clean.isNotEmpty()) onSend(clean, spoilerArmed)
-            }
+            .clickable { submitMessage() }
             .testTag("cinema_send_button"),
         ) {
           Icon(

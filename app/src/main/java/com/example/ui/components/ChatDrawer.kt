@@ -129,8 +129,6 @@ fun ChatDrawerOverlay(
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var draft by remember { mutableStateOf("") }
-  var spoilerArmed by remember { mutableStateOf(false) }
   var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
   var extrasTrayOpen by remember { mutableStateOf(false) }
   var focusRequestTick by remember { mutableIntStateOf(0) }
@@ -466,29 +464,18 @@ fun ChatDrawerOverlay(
           }
 
           CinemaTypingBar(
-            draft = draft,
             quickReplies = quickReplies,
-            spoilerArmed = spoilerArmed,
             hasAudioPermission = hasAudioPermission,
             onRequestAudioPermission = onRequestAudioPermission,
-            onDraftChange = { next ->
-              val wasEmpty = draft.isBlank()
-              draft = next
-              val isEmpty = next.isBlank()
-              if (wasEmpty != isEmpty) onTypingChanged(!isEmpty)
-            },
-            onToggleSpoiler = { spoilerArmed = !spoilerArmed },
             onSend = { text, isSpoiler ->
               onSendReply(text, isSpoiler, replyingTo)
-              draft = ""
-              spoilerArmed = false
               replyingTo = null
-              onTypingChanged(false)
             },
             onQuickReplyTap = { phrase ->
               onSendReply(phrase, false, replyingTo)
               replyingTo = null
             },
+            onTypingChanged = onTypingChanged,
             applyImePadding = false,
             showQuickReplies = false,
             extrasTrayOpen = extrasTrayOpen,

@@ -113,6 +113,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val durationCheck by viewModel.durationCheck.collectAsStateWithLifecycle()
   val partnerName by viewModel.partnerName.collectAsStateWithLifecycle()
   val partnerStatusPill by viewModel.partnerStatusPill.collectAsStateWithLifecycle()
+  val nudgeBanner by viewModel.nudgeBanner.collectAsStateWithLifecycle()
   val incomingVoiceLabel by viewModel.incomingVoiceLabel.collectAsStateWithLifecycle()
   val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
   val recordingElapsedSec by viewModel.recordingElapsedSec.collectAsStateWithLifecycle()
@@ -402,6 +403,8 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         syncMetrics = syncMetrics,
         partnerName = partnerName,
         partnerStatusPill = partnerStatusPill,
+        nudgeBanner = nudgeBanner,
+        onDismissNudgeBanner = viewModel::dismissNudgeBanner,
         incomingVoiceLabel = incomingVoiceLabel,
         isRecordingVoice = isRecordingVoice,
         recordingElapsedSec = recordingElapsedSec,

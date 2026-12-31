@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.util.Log
+import java.util.concurrent.atomic.AtomicLong
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
@@ -114,6 +115,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.abs
+
+data class NudgeBanner(
+  val text: String,
+  val eventId: Long,
+)
 
 class CineSyncViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -311,6 +317,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val partnerName: StateFlow<String> = _partnerName.asStateFlow()
   private val _partnerStatusPill = MutableStateFlow("")
   val partnerStatusPill: StateFlow<String> = _partnerStatusPill.asStateFlow()
+  private val lastBannerEventId = AtomicLong(0L)
+  private val _nudgeBanner = MutableStateFlow<NudgeBanner?>(null)
+  val nudgeBanner: StateFlow<NudgeBanner?> = _nudgeBanner.asStateFlow()
   private val _selfReady = MutableStateFlow(false)
   val selfReady: StateFlow<Boolean> = _selfReady.asStateFlow()
   private val _partnerReady = MutableStateFlow(false)
@@ -534,7 +543,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         applyLocalPlay(emitToPartner = false, posMs = pendingSeekOnReadyMs)
       }
     }
-    _partnerStatusPill.value = "Loaded: $title"
+    showTransientStatusPill("Loaded: $title")
   }
 
   fun sendLeaveByeOnDestroy() {
@@ -652,7 +661,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     val sessionId = exoPlayer?.audioSessionId ?: 0
     val applied = audioFx.applyPreset(sessionId, preset)
     if (!applied && preset != CinemaAudioPreset.ORIGINAL) {
-      _partnerStatusPill.value = "Audio preset limited on this device"
+      showTransientStatusPill("Audio preset limited on this device")
     }
   }
 
@@ -671,7 +680,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     val target = (currentPlaybackPositionMs() + jumpMs).coerceAtLeast(0L)
     applyLocalSeek(target, emitToPartner = true)
     emitEvent(SyncEventType.SKIP_INTRO, positionMs = target, note = "${skipIntroSeconds.value}s")
-    _partnerStatusPill.value = "Skipped intro (+${skipIntroSeconds.value}s)"
+    showTransientStatusPill("Skipped intro (+${skipIntroSeconds.value}s)")
   }
 
   fun setMuteVoiceNotes(muted: Boolean) {
@@ -686,7 +695,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     if (_isRecordingVoice.value) return
     val started = voiceEngine.startRecording()
     if (!started) {
-      _partnerStatusPill.value = "Mic unavailable"
+      showTransientStatusPill("Mic unavailable")
       return
     }
     _isRecordingVoice.value = true
@@ -715,12 +724,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     viewModelScope.launch {
       val audioBytes = voiceEngine.stopRecordingAndReadBytes()
       if (audioBytes == null) {
-        _partnerStatusPill.value = "Voice clip too short or over 35KB"
+        showTransientStatusPill("Voice clip too short or over 35KB")
         return@launch
       }
       val base64Audio = PureBase64.encode(audioBytes)
       if (!VoiceNoteRules.isEncryptedPayloadAllowed(base64Audio.length)) {
-        _partnerStatusPill.value = "Voice clip exceeded 50KB limit"
+        showTransientStatusPill("Voice clip exceeded 50KB limit")
         return@launch
       }
       emitEvent(SyncEventType.VOICE_NOTE, text = base64Audio)
@@ -775,7 +784,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   fun jumpToBookmark(bm: SceneBookmark) {
     if (!canControlPlayback()) return
     applyLocalSeek(bm.timestampMs, emitToPartner = true)
-    _partnerStatusPill.value = "Jumped to: ${bm.label}"
+    showTransientStatusPill("Jumped to: ${bm.label}")
   }
 
   private fun persistBookmarks(session: RoomSession, list: List<SceneBookmark>) {
@@ -816,7 +825,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   fun openInviteQrSheet() = _dialogs.update { it.copy(showInviteQrSheet = true) }
   fun openScrapbookSheet() = _dialogs.update { it.copy(showScrapbookSheet = true) }
   fun openSleepTimerSheet() = _dialogs.update { it.copy(showSleepTimerSheet = true) }
-  fun openMoreToolsSheet() = _dialogs.update { it.copy(showMoreToolsSheet = true) }
+  fun openMoreToolsSheet() {
+    dismissNudgeBanner()
+    _dialogs.update { it.copy(showMoreToolsSheet = true) }
+  }
   fun requestQuickTypeBar() {
     _dialogs.update { it.copy(showMoreToolsSheet = false) }
     _showQuickTypeBarRequest.value = true
@@ -899,7 +911,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       prepareMediaPlayer(s, forceSlowNet = next)
       if (wasPlaying) applyLocalPlay(emitToPartner = false, posMs = savedPos)
     }
-    _partnerStatusPill.value = if (next) "Slow Internet Mode ON (Anti-Buffer)" else "Standard buffer mode"
+    showTransientStatusPill(if (next) "Slow Internet Mode ON (Anti-Buffer)" else "Standard buffer mode")
   }
 
   fun setSlowNetAntiBuffer(enabled: Boolean) {
@@ -910,7 +922,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _activeStreamQuality.value = preset
     viewModelScope.launch { prefs.setStreamQualityPreset(preset) }
     webrtcHandle.setQuality(preset)
-    _partnerStatusPill.value = "Stream quality: ${preset.label}"
+    showTransientStatusPill("Stream quality: ${preset.label}")
   }
 
   fun dismissNatBlocked() { _natBlocked.value = false }
@@ -1022,7 +1034,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       "paused" -> _isPlaying.value = false
       "ice_connected", "ice_completed" -> {
         _natBlocked.value = false
-        _partnerStatusPill.value = "Direct P2P stream connected 🟢"
+        showTransientStatusPill("Direct P2P stream connected 🟢")
       }
     }
   }
@@ -1041,13 +1053,13 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     if (next != _activeStreamQuality.value) {
       _activeStreamQuality.value = next
       webrtcHandle.setQuality(next)
-      _partnerStatusPill.value = "Adaptive quality -> ${next.label}"
+      showTransientStatusPill("Adaptive quality -> ${next.label}")
     }
   }
 
   fun onWebRtcNatBlocked() {
     _natBlocked.value = true
-    _partnerStatusPill.value = "P2P blocked by NAT — switch link or add TURN"
+    showTransientStatusPill("P2P blocked by NAT — switch link or add TURN")
   }
 
   fun setMoodTheme(theme: CinemaMoodTheme) {
@@ -1241,14 +1253,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   fun sendNudge() {
     val now = System.currentTimeMillis()
     if (!MovieNightFunEngine.canSendNudge(lastNudgeSentMs, now)) {
-      _partnerStatusPill.value = "Nudge cooldown: ${nudgeCooldownSec.value}s"
+      showNudgeBanner("Nudge cooldown: ${nudgeCooldownSec.value}s")
       return
     }
     lastNudgeSentMs = now
     CinemaHaptics.pulseNudge(getApplication(), hapticsEnabled.value)
     if (_activeSession.value?.isSolo == false) {
       emitEvent(SyncEventType.NUDGE)
-      _partnerStatusPill.value = "Sent gentle nudge 👋"
+      showNudgeBanner("Sent gentle nudge 👋")
     }
     nudgeCooldownJob?.cancel()
     nudgeCooldownJob = viewModelScope.launch {
@@ -1462,7 +1474,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     chatStateTracker.reset()
     _unreadChatCount.value = 0
     _partnerName.value = ""
-    _partnerStatusPill.value = ""
+    dismissNudgeBanner()
     _selfReady.value = false
     _partnerReady.value = false
     _countdownNumber.value = null
@@ -1632,7 +1644,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   fun togglePlayPause() {
     if (!canControlPlayback()) {
-      _partnerStatusPill.value = "Host controls playback"
+      showTransientStatusPill("Host controls playback")
       return
     }
     val pos = currentPlaybackPositionMs()
@@ -1769,7 +1781,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       _subtitleStyle.update { it.copy(enabled = true) }
     }
-    _partnerStatusPill.value = "Clarity boost (-8s • 10s)"
+    showTransientStatusPill("Clarity boost (-8s • 10s)")
 
     clarityRewindJob?.cancel()
     clarityRewindJob = viewModelScope.launch {
@@ -1807,10 +1819,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _sleepTimerState.value = startState
     exoPlayer?.volume = 1.0f
     if (mode == SleepTimerMode.OFF) {
-      _partnerStatusPill.value = "Sleep timer off"
+      showTransientStatusPill("Sleep timer off")
       return
     }
-    _partnerStatusPill.value = "Sleep timer: ${mode.label}"
+    showTransientStatusPill("Sleep timer: ${mode.label}")
     if (mode == SleepTimerMode.END_OF_EPISODE) return
 
     sleepTimerJob = viewModelScope.launch {
@@ -2159,7 +2171,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
       override fun onPlayerError(error: PlaybackException) {
         Log.e(TAG, "ExoPlayer error: ${error.message}")
-        _partnerStatusPill.value = "Playback error: ${error.errorCodeName}"
+        showTransientStatusPill("Playback error: ${error.errorCodeName}")
       }
     })
 
@@ -2479,12 +2491,27 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
+  private fun nextBannerEventId(): Long {
+    val now = System.currentTimeMillis()
+    return lastBannerEventId.updateAndGet { prev -> if (now > prev) now else prev + 1L }
+  }
+
+  private fun showNudgeBanner(text: String) {
+    _nudgeBanner.value = NudgeBanner(text = text, eventId = nextBannerEventId())
+  }
+
+  fun dismissNudgeBanner() {
+    _nudgeBanner.value = null
+    statusPillAutoClearJob?.cancel()
+    _partnerStatusPill.value = ""
+  }
+
   private fun showTransientStatusPill(text: String) {
     statusPillAutoClearJob?.cancel()
     _partnerStatusPill.value = text
     if (text.isNotBlank()) {
       statusPillAutoClearJob = viewModelScope.launch {
-        delay(2_500L)
+        delay(2_200L)
         if (_partnerStatusPill.value == text) {
           _partnerStatusPill.value = ""
         }
@@ -2612,7 +2639,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           lastHostPosMs = event.positionMs.coerceAtLeast(0L)
           lastHostSentAtMs = event.sentAtMs
           lastHostPlaying = event.isPlaying
-          _partnerStatusPill.value = "Connected to Host 🟢 — Pick your movie"
+          showTransientStatusPill("Connected to Host 🟢 — Pick your movie")
         }
       }
     }
@@ -3014,7 +3041,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         _intermissionState.value = MovieNightFunEngine.startIntermission(mins, event.senderName)
         applyLocalPause(emitToPartner = false)
         startIntermissionTicker()
-        _partnerStatusPill.value = "${event.senderName} started a ${mins}m intermission"
+        showTransientStatusPill("${event.senderName} started a ${mins}m intermission")
       }
       SyncEventType.INTERMISSION_READY -> {
         if (event.note == "force") {
@@ -3027,7 +3054,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           if (!updated.active) {
             intermissionJob?.cancel()
             applyLocalPlay(emitToPartner = false)
-            _partnerStatusPill.value = "Both ready — resuming!"
+            showTransientStatusPill("Both ready — resuming!")
           }
         }
       }
@@ -3047,20 +3074,20 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       SyncEventType.NUDGE -> {
         CinemaHaptics.pulseNudge(getApplication(), hapticsEnabled.value)
-        _partnerStatusPill.value = "${event.senderName} nudged you 👋"
+        showNudgeBanner("${event.senderName} nudged you 👋")
       }
       SyncEventType.RATING_SHARE -> {
         val decoded = WatchMemoryScrapbook.decodeRatingSync(event.text) ?: return
         _partnerRating.value = decoded.first
         _partnerMood.value = decoded.second
         _partnerRatingNote.value = decoded.third
-        _partnerStatusPill.value = "${event.senderName} rated ${"★".repeat(decoded.first)}"
+        showTransientStatusPill("${event.senderName} rated ${"★".repeat(decoded.first)}")
       }
       SyncEventType.QUEUE_NEXT -> {
         val idx = event.positionMs.toInt()
         if (idx in queueEngine.episodes.indices) {
           loadQueueEpisode(idx, emitToPartner = false)
-          _partnerStatusPill.value = "Next episode together!"
+          showTransientStatusPill("Next episode together!")
         }
       }
       SyncEventType.QUEUE_CANCEL -> cancelNextEpisodeCountdown(emitToPartner = false)
@@ -3075,7 +3102,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         val updated = WatchHistoryCodec.upsertBookmark(_bookmarks.value, bm)
         _bookmarks.value = updated
         persistBookmarks(session, updated)
-        _partnerStatusPill.value = "${event.senderName} bookmarked a scene"
+        showTransientStatusPill("${event.senderName} bookmarked a scene")
       }
       SyncEventType.BOOKMARK_REMOVE -> {
         val updated = WatchHistoryCodec.removeBookmark(_bookmarks.value, event.messageId)
@@ -3113,7 +3140,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           )
           _activeSession.value = updated
           prepareMediaPlayer(updated)
-          _partnerStatusPill.value = "Connected to Host LAN Stream (0 MB) 🟢"
+          showTransientStatusPill("Connected to Host LAN Stream (0 MB) 🟢")
         }
       }
       SyncEventType.WEBRTC_OFFER -> {
@@ -3165,7 +3192,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         if (!soundboardMuted.value) {
           soundboardSynth.play(type, muted = false)
           recordHighlightSpark()
-          _partnerStatusPill.value = "${event.senderName} ${type.emoji}"
+          showTransientStatusPill("${event.senderName} ${type.emoji}")
         }
       }
     }
