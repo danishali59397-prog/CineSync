@@ -24,9 +24,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,6 +40,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.WatchMemoryScrapbook
+import com.example.friends.FriendsHubOverlay
+import com.example.friends.FriendsRelayController
+import com.example.friends.IncomingRoomInviteBanner
+import com.example.model.ControlPolicy
+import com.example.model.TransportMode
+import com.example.model.WatchMode
 import com.example.navigation.BackNavigationLogic
 import com.example.player.EpisodeItem
 import com.example.player.SeriesQueueEngine
@@ -183,6 +191,24 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   ) == PackageManager.PERMISSION_GRANTED
 
   var lastHomeBackMs by remember { mutableLongStateOf(0L) }
+
+  // Isolated Friends Hub & Direct Lobby Chat controller (reuses EMQX WSS, zero impact on room relay)
+  val friendsController = remember(context) { FriendsRelayController(context.applicationContext) }
+  var showFriendsHub by remember { mutableStateOf(false) }
+  val friendsList by friendsController.friends.collectAsStateWithLifecycle()
+  val friendsUnreadCount = remember(friendsList) { friendsList.sumOf { it.unreadCount } }
+  val pendingRoomInvite by friendsController.pendingInvite.collectAsStateWithLifecycle()
+
+  LaunchedEffect(displayName) {
+    friendsController.syncMyDisplayName(displayName)
+  }
+
+  DisposableEffect(friendsController) {
+    friendsController.start()
+    onDispose {
+      friendsController.dispose()
+    }
+  }
 
   // Lazy RECORD_AUDIO runtime permission launcher (ONLY triggered when user taps mic!)
   val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -334,6 +360,8 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         onRejoinRoom = { viewModel.openJoinRoom(it) },
         onDeleteRecent = viewModel::removeRecentRoom,
         onSettingsClick = viewModel::openSettings,
+        onFriendsClick = { showFriendsHub = true },
+        friendsUnreadCount = friendsUnreadCount,
       )
     } else {
       PlayerRoomScreen(
@@ -769,6 +797,10 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
           }
           context.startActivity(Intent.createChooser(shareIntent, "Share CineSync Room Invite"))
         },
+        onInviteFriend = {
+          viewModel.closeAllOverlays()
+          showFriendsHub = true
+        },
         onDismiss = viewModel::closeAllOverlays,
       )
     }
@@ -842,6 +874,37 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         },
       )
     }
+    if (showFriendsHub) {
+      FriendsHubOverlay(
+        controller = friendsController,
+        activeRoomCode = activeSession?.takeUnless { it.isSolo }?.roomCode,
+        activeMediaTitle = activeSession?.mediaTitle.orEmpty(),
+        activeWatchMode = activeSession?.watchMode?.name ?: "LOCAL",
+        onDismiss = { showFriendsHub = false },
+      )
+    }
+
+    IncomingRoomInviteBanner(
+      invite = pendingRoomInvite,
+      onJoinNow = { invite ->
+        friendsController.dismissPendingInvite()
+        showFriendsHub = false
+        val targetMode = WatchMode.entries.firstOrNull { it.name == invite.watchMode } ?: WatchMode.LOCAL
+        viewModel.startRoom(
+          roomCode = invite.roomCode,
+          isHost = false,
+          isSolo = false,
+          watchMode = targetMode,
+          mediaRef = "",
+          mediaTitle = invite.mediaTitle,
+          transportMode = TransportMode.CLOUD_WSS,
+          lanHostIp = "",
+          policy = ControlPolicy.EVERYONE,
+        )
+      },
+      onLater = friendsController::dismissPendingInvite,
+      modifier = Modifier.align(Alignment.TopCenter),
+    )
   }
   }
 }

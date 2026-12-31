@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Settings
@@ -81,6 +82,8 @@ fun HomeScreen(
   onRejoinRoom: (RecentRoom) -> Unit,
   onDeleteRecent: (String) -> Unit,
   onSettingsClick: () -> Unit,
+  onFriendsClick: () -> Unit = {},
+  friendsUnreadCount: Int = 0,
   modifier: Modifier = Modifier,
 ) {
   val accentPrimary = MaterialTheme.colorScheme.primary
@@ -139,6 +142,28 @@ fun HomeScreen(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
+          }
+          Box {
+            IconButton(
+              onClick = onFriendsClick,
+              modifier = Modifier.testTag("home_friends_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.People,
+                contentDescription = "Friends",
+                tint = MaterialTheme.colorScheme.onBackground,
+              )
+            }
+            if (friendsUnreadCount > 0) {
+              Box(
+                modifier = Modifier
+                  .align(Alignment.TopEnd)
+                  .padding(top = 10.dp, end = 10.dp)
+                  .size(8.dp)
+                  .clip(CircleShape)
+                  .background(accentPrimary),
+              )
+            }
           }
           IconButton(
             onClick = onSettingsClick,

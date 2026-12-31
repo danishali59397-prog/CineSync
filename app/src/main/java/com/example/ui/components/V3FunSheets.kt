@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Coffee
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
@@ -80,6 +81,7 @@ fun InviteQrDialog(
   onCopyInvite: () -> Unit,
   onShareInvite: () -> Unit,
   onDismiss: () -> Unit,
+  onInviteFriend: (() -> Unit)? = null,
 ) {
   Dialog(onDismissRequest = onDismiss) {
     Surface(
@@ -165,6 +167,20 @@ fun InviteQrDialog(
             Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text("Share")
+          }
+        }
+        if (onInviteFriend != null) {
+          Spacer(Modifier.height(10.dp))
+          OutlinedButton(
+            onClick = onInviteFriend,
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("invite_qr_friend_button"),
+          ) {
+            Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Invite Friend")
           }
         }
       }
