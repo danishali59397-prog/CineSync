@@ -95,6 +95,7 @@ enum class SyncEventType {
   SMART_HOLD,
   SMART_RESUME,
   SOUNDBOARD,
+  CHAT_SEEN,
 }
 
 @Immutable
@@ -122,6 +123,11 @@ data class SyncEvent(
   val executeAtMs: Long = 0L,
 )
 
+enum class MessageStatus {
+  SENT,
+  SEEN,
+}
+
 @Immutable
 data class ChatMessage(
   val id: String,
@@ -131,7 +137,64 @@ data class ChatMessage(
   val timestampMs: Long,
   val isMine: Boolean,
   val isSystem: Boolean = false,
+  val status: MessageStatus = MessageStatus.SENT,
 )
+
+/**
+ * Pure-JVM tracker for chat read receipts (SENT -> SEEN), CHAT_SEEN deduplication,
+ * and Fullscreen unread message badge counts.
+ */
+class ChatStateTracker {
+  var lastAckedPartnerMsgId: String = ""
+    private set
+  var unreadCount: Int = 0
+    private set
+
+  fun reset() {
+    lastAckedPartnerMsgId = ""
+    unreadCount = 0
+  }
+
+  /** Returns true only when actively viewing chat and this partner msgId hasn't been acknowledged yet. */
+  fun shouldSendSeen(latestPartnerMsgId: String, isActivelyViewingChat: Boolean): Boolean {
+    if (!isActivelyViewingChat || latestPartnerMsgId.isBlank()) return false
+    return latestPartnerMsgId != lastAckedPartnerMsgId
+  }
+
+  fun markAckSent(msgId: String) {
+    if (msgId.isNotBlank()) lastAckedPartnerMsgId = msgId
+  }
+
+  /** Increments unreadCount only when arriving in Fullscreen while chat overlay is closed. */
+  fun onIncomingPartnerMessage(isFullscreenWithChatClosed: Boolean): Int {
+    if (isFullscreenWithChatClosed) {
+      unreadCount = (unreadCount + 1).coerceAtMost(99)
+    }
+    return unreadCount
+  }
+
+  fun resetUnread(): Int {
+    unreadCount = 0
+    return 0
+  }
+
+  /** Marks sender's message matching [lastSeenMsgId] and all earlier own messages as SEEN. */
+  fun applySeenReceipt(messages: List<ChatMessage>, lastSeenMsgId: String): List<ChatMessage> {
+    if (lastSeenMsgId.isBlank()) return messages
+    val targetIdx = messages.indexOfLast { it.isMine && !it.isSystem && it.id == lastSeenMsgId }
+    if (targetIdx < 0) return messages
+    var changed = false
+    val updated = messages.mapIndexed { idx, msg ->
+      if (idx <= targetIdx && msg.isMine && !msg.isSystem && msg.status != MessageStatus.SEEN) {
+        changed = true
+        msg.copy(status = MessageStatus.SEEN)
+      } else {
+        msg
+      }
+    }
+    return if (changed) updated else messages
+  }
+}
 
 @Immutable
 data class ReactionParticle(

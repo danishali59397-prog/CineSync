@@ -36,6 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
@@ -118,6 +121,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val countdownNumber by viewModel.countdownNumber.collectAsStateWithLifecycle()
   val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
   val latestToast by viewModel.latestToast.collectAsStateWithLifecycle()
+  val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
   val reactions by viewModel.reactions.collectAsStateWithLifecycle()
   val updaterState by viewModel.updaterState.collectAsStateWithLifecycle()
   val ytDurMs by viewModel.ytDurationMs.collectAsStateWithLifecycle()
@@ -208,6 +212,19 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
     onDispose {
       friendsController.dispose()
     }
+  }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> viewModel.onChatForegroundChanged(true)
+        Lifecycle.Event.ON_PAUSE -> viewModel.onChatForegroundChanged(false)
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
   // Lazy RECORD_AUDIO runtime permission launcher (ONLY triggered when user taps mic!)
@@ -395,6 +412,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         chatMessages = chatMessages,
         latestToastMessage = latestToast,
         showChatDrawer = dialogs.showChatDrawer,
+        unreadChatCount = unreadChatCount,
         reactions = reactions,
         ytPositionMsFlow = viewModel.ytPositionMs,
         ytDurationMs = ytDurMs,

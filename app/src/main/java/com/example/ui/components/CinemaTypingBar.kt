@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -14,6 +15,11 @@ import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -58,7 +66,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 
 /**
- * Translucent single-line cinema chat input bar.
+ * Translucent cinema chat input bar.
  * Enforces NO_EXTRACT_UI + NO_FULLSCREEN on the native EditText so landscape keyboards
  * never replace the movie with a white extract editor.
  */
@@ -74,11 +82,13 @@ fun CinemaTypingBar(
   onSend: (text: String, isSpoiler: Boolean) -> Unit,
   onQuickReplyTap: (String) -> Unit,
   applyImePadding: Boolean = true,
+  isFullscreenFloating: Boolean = false,
+  showQuickReplies: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
-  val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+  val textColor = if (isFullscreenFloating) Color.White.toArgb() else MaterialTheme.colorScheme.onSurface.toArgb()
+  val hintColor = if (isFullscreenFloating) Color.White.copy(alpha = 0.62f).toArgb() else MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
   var isDictating by remember { mutableStateOf(false) }
 
   val speechRecognizer = remember {
@@ -156,7 +166,11 @@ fun CinemaTypingBar(
     modifier = containerModifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    if (quickReplies.isNotEmpty()) {
+    AnimatedVisibility(
+      visible = showQuickReplies && quickReplies.isNotEmpty(),
+      enter = fadeIn() + expandVertically(),
+      exit = fadeOut() + shrinkVertically(),
+    ) {
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -192,11 +206,13 @@ fun CinemaTypingBar(
     }
 
     Surface(
-      color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+      color = if (isFullscreenFloating) Color.Black.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
       border = BorderStroke(
         width = 1.dp,
         color = if (spoilerArmed) {
-          MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+          MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+        } else if (isFullscreenFloating) {
+          Color.White.copy(alpha = 0.35f)
         } else {
           MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
         },
@@ -217,7 +233,7 @@ fun CinemaTypingBar(
           Icon(
             imageVector = if (spoilerArmed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
             contentDescription = stringResource(R.string.cd_spoiler_toggle),
-            tint = if (spoilerArmed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (spoilerArmed) MaterialTheme.colorScheme.error else if (isFullscreenFloating) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
           )
         }
@@ -226,15 +242,33 @@ fun CinemaTypingBar(
           factory = { ctx ->
             EditText(ctx).apply {
               background = null
-              setSingleLine(true)
-              maxLines = 1
+              setSingleLine(!isFullscreenFloating)
+              maxLines = if (isFullscreenFloating) 2 else 1
+              setHorizontallyScrolling(!isFullscreenFloating)
               filters = arrayOf(InputFilter.LengthFilter(280))
-              inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+              inputType = if (isFullscreenFloating) {
+                InputType.TYPE_CLASS_TEXT or
+                  InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                  InputType.TYPE_TEXT_FLAG_MULTI_LINE
+              } else {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+              }
               imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
                 EditorInfo.IME_FLAG_NO_FULLSCREEN or
                 EditorInfo.IME_ACTION_SEND
+              isCursorVisible = true
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                  val cursor = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    setSize(4, 38)
+                    setColor(if (isFullscreenFloating) AndroidColor.WHITE else textColor)
+                  }
+                  textCursorDrawable = cursor
+                }
+              }
               gravity = Gravity.CENTER_VERTICAL
-              textSize = 14f
+              textSize = 15f
               setTextColor(textColor)
               setHintTextColor(hintColor)
               setBackgroundColor(AndroidColor.TRANSPARENT)
@@ -266,8 +300,12 @@ fun CinemaTypingBar(
             }
           },
           update = { editText ->
+            editText.setSingleLine(!isFullscreenFloating)
+            editText.maxLines = if (isFullscreenFloating) 2 else 1
+            editText.setHorizontallyScrolling(!isFullscreenFloating)
             editText.setTextColor(textColor)
             editText.setHintTextColor(hintColor)
+            editText.isCursorVisible = true
             editText.hint = if (spoilerArmed) "Spoiler message…" else "Message partner…"
             val current = editText.text?.toString().orEmpty()
             if (current != draft) {
@@ -277,7 +315,7 @@ fun CinemaTypingBar(
           },
           modifier = Modifier
             .weight(1f)
-            .height(48.dp)
+            .heightIn(min = 48.dp, max = if (isFullscreenFloating) 72.dp else 48.dp)
             .testTag("cinema_typing_input"),
         )
 

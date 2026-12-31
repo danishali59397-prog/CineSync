@@ -44,6 +44,7 @@ import com.example.data.WatchHistoryEntry
 import com.example.data.WatchMemoryScrapbook
 import com.example.model.ActiveDialogState
 import com.example.model.ChatMessage
+import com.example.model.ChatStateTracker
 import com.example.model.ConnectionState
 import com.example.model.ControlPolicy
 import com.example.model.ReactionParticle
@@ -330,6 +331,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
   private val _latestToast = MutableStateFlow<ChatMessage?>(null)
   val latestToast: StateFlow<ChatMessage?> = _latestToast.asStateFlow()
+  private val _unreadChatCount = MutableStateFlow(0)
+  val unreadChatCount: StateFlow<Int> = _unreadChatCount.asStateFlow()
+  private val chatStateTracker = ChatStateTracker()
+  private var isAppInForeground = true
 
   // Strictly recycled pool of 8 reaction slots
   private val _reactions = MutableStateFlow(List(MAX_CONCURRENT_REACTIONS) { ReactionParticle() })
@@ -813,9 +818,39 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   fun consumeQuickTypeRequest() {
     _showQuickTypeBarRequest.value = false
   }
+  fun onChatForegroundChanged(inForeground: Boolean) {
+    isAppInForeground = inForeground
+    if (inForeground && isActivelyViewingChat()) {
+      _unreadChatCount.value = chatStateTracker.resetUnread()
+      maybeSendChatSeenForLatestPartner()
+    }
+  }
+
+  private fun isActivelyViewingChat(): Boolean {
+    val session = _activeSession.value ?: return false
+    if (session.isSolo) return false
+    val isPortraitViewing = !_isLandscape.value
+    val isFullscreenViewing = _isLandscape.value && _dialogs.value.showChatDrawer
+    return isAppInForeground && (isPortraitViewing || isFullscreenViewing)
+  }
+
+  private fun maybeSendChatSeenForLatestPartner() {
+    if (!isActivelyViewingChat()) return
+    val latestPartnerMsg = _chatMessages.value.lastOrNull { !it.isMine && !it.isSystem } ?: return
+    if (chatStateTracker.shouldSendSeen(latestPartnerMsg.id, isActivelyViewingChat = true)) {
+      chatStateTracker.markAckSent(latestPartnerMsg.id)
+      emitEvent(SyncEventType.CHAT_SEEN, messageId = latestPartnerMsg.id)
+    }
+  }
+
   fun toggleChatDrawer() {
-    _dialogs.update { it.copy(showChatDrawer = !it.showChatDrawer) }
+    val opening = !_dialogs.value.showChatDrawer
+    _dialogs.update { it.copy(showChatDrawer = opening) }
     _latestToast.value = null
+    if (opening) {
+      _unreadChatCount.value = chatStateTracker.resetUnread()
+      maybeSendChatSeenForLatestPartner()
+    }
   }
   fun promptLeaveConfirm() = _dialogs.update { it.copy(showLeaveConfirm = true) }
   fun dismissLeaveConfirm() = _dialogs.update { it.copy(showLeaveConfirm = false) }
@@ -1411,6 +1446,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _activeSession.value = session
     _chatMessages.value = emptyList()
     _latestToast.value = null
+    chatStateTracker.reset()
+    _unreadChatCount.value = 0
     _partnerName.value = ""
     _partnerStatusPill.value = ""
     _selfReady.value = false
@@ -1674,7 +1711,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   fun toggleLandscape() {
     val next = !_isLandscape.value
     _isLandscape.value = next
-    if (next) _portraitTheaterMode.value = false
+    if (next) {
+      _portraitTheaterMode.value = false
+    } else {
+      _unreadChatCount.value = chatStateTracker.resetUnread()
+      maybeSendChatSeenForLatestPartner()
+    }
   }
   fun togglePortraitTheaterMode() {
     val next = !_portraitTheaterMode.value
@@ -2869,8 +2911,20 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         )
         appendChat(msg)
         recordHighlightSpark()
-        if (!_dialogs.value.showChatDrawer && !_cinemaFocusMode.value) {
+        if (isActivelyViewingChat()) {
+          _unreadChatCount.value = chatStateTracker.resetUnread()
+          maybeSendChatSeenForLatestPartner()
+        } else if (_isLandscape.value && !_dialogs.value.showChatDrawer) {
+          _unreadChatCount.value = chatStateTracker.onIncomingPartnerMessage(isFullscreenWithChatClosed = true)
           showCornerToast(msg)
+        } else if (!_dialogs.value.showChatDrawer && !_cinemaFocusMode.value) {
+          showCornerToast(msg)
+        }
+      }
+      SyncEventType.CHAT_SEEN -> {
+        val seenId = event.messageId
+        if (seenId.isNotBlank()) {
+          _chatMessages.update { chatStateTracker.applySeenReceipt(it, seenId) }
         }
       }
       SyncEventType.REACTION -> {
@@ -3087,7 +3141,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     toastJob?.cancel()
     _latestToast.value = msg
     toastJob = viewModelScope.launch {
-      delay(3600L)
+      delay(4000L)
       _latestToast.value = null
     }
   }

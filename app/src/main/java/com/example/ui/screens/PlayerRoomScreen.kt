@@ -27,6 +27,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,7 +37,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -180,6 +183,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerRoomScreen(
   session: RoomSession,
@@ -212,6 +216,7 @@ fun PlayerRoomScreen(
   chatMessages: List<ChatMessage>,
   latestToastMessage: ChatMessage?,
   showChatDrawer: Boolean,
+  unreadChatCount: Int = 0,
   reactions: List<ReactionParticle>,
   ytPositionMs: Long = 0L,
   ytPositionMsFlow: StateFlow<Long>? = null,
@@ -442,8 +447,12 @@ fun PlayerRoomScreen(
   val letterboxBg = if (turboLiteEnabled) ComposeColor.Black else OledObsidian
   val needsGuestLocalMovie = !session.isSolo && !session.isHost &&
     session.watchMode == WatchMode.LOCAL && session.mediaRef.isBlank()
+  val isImeVisible = WindowInsets.isImeVisible
+  val latestMineMsgId = remember(chatMessages) {
+    chatMessages.lastOrNull { it.isMine && !it.isSystem }?.id
+  }
   val chatListState = rememberLazyListState()
-  LaunchedEffect(chatMessages.size, isFullscreenOrPip) {
+  LaunchedEffect(chatMessages.size, isFullscreenOrPip, isImeVisible) {
     if (!isFullscreenOrPip && chatMessages.isNotEmpty()) {
       chatListState.animateScrollToItem(chatMessages.lastIndex)
     }
@@ -1085,65 +1094,69 @@ fun PlayerRoomScreen(
               )
             }
 
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              listOf("😂", "🔥", "❤️", "😱", "👏", "🍿").forEach { emoji ->
-                Surface(
-                  onClick = { onSendReaction(emoji) },
-                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                  shape = CircleShape,
-                  modifier = Modifier.size(48.dp),
+            androidx.compose.animation.AnimatedVisibility(visible = !isImeVisible) {
+              Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Text(text = emoji, fontSize = 18.sp)
+                  listOf("😂", "🔥", "❤️", "😱", "👏", "🍿").forEach { emoji ->
+                    Surface(
+                      onClick = { onSendReaction(emoji) },
+                      color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                      shape = CircleShape,
+                      modifier = Modifier.size(48.dp),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        Text(text = emoji, fontSize = 18.sp)
+                      }
+                    }
                   }
-                }
-              }
-              Surface(
-                color = if (isRecordingVoice) CinemaCoral else MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, if (isRecordingVoice) CinemaCoral else SyncCyan),
-                shape = CircleShape,
-                modifier = Modifier
-                  .size(48.dp)
-                  .pointerInput(Unit) {
-                    detectTapGestures(
-                      onPress = {
-                        onStartVoiceHold()
-                        val released = tryAwaitRelease()
-                        if (released) onStopVoiceSend() else onCancelVoice()
-                      },
-                    )
+                  Surface(
+                    color = if (isRecordingVoice) CinemaCoral else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, if (isRecordingVoice) CinemaCoral else SyncCyan),
+                    shape = CircleShape,
+                    modifier = Modifier
+                      .size(48.dp)
+                      .pointerInput(Unit) {
+                        detectTapGestures(
+                          onPress = {
+                            onStartVoiceHold()
+                            val released = tryAwaitRelease()
+                            if (released) onStopVoiceSend() else onCancelVoice()
+                          },
+                        )
+                      }
+                      .testTag("hold_to_talk_mic_button"),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      Icon(
+                        Icons.Rounded.Mic,
+                        contentDescription = stringResource(R.string.cd_hold_to_talk),
+                        tint = if (isRecordingVoice) OledObsidian else SyncCyan,
+                      )
+                    }
                   }
-                  .testTag("hold_to_talk_mic_button"),
-              ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    Icons.Rounded.Mic,
-                    contentDescription = stringResource(R.string.cd_hold_to_talk),
-                    tint = if (isRecordingVoice) OledObsidian else SyncCyan,
+                  SyncPulseBadge(
+                    inSync = isInSyncPulse,
+                    rttMs = syncMetrics.rttMs,
+                    onClick = onForceResync,
                   )
                 }
-              }
-              SyncPulseBadge(
-                inSync = isInSyncPulse,
-                rttMs = syncMetrics.rttMs,
-                onClick = onForceResync,
-              )
-            }
 
-            CinemaSoundboardStrip(
-              isMuted = soundboardMuted,
-              cooldownSec = soundboardCooldownSec,
-              onPlaySound = onPlaySoundboard,
-              onToggleMute = onToggleSoundboardMute,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-            )
+                CinemaSoundboardStrip(
+                  isMuted = soundboardMuted,
+                  cooldownSec = soundboardCooldownSec,
+                  onPlaySound = onPlaySoundboard,
+                  onToggleMute = onToggleSoundboardMute,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                )
+              }
+            }
 
             if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC && session.isHost) {
               HostStreamQualitySelector(
@@ -1213,7 +1226,7 @@ fun PlayerRoomScreen(
                   .padding(horizontal = 10.dp),
               ) {
                 items(chatMessages, key = { it.id }) { msg ->
-                  ChatBubble(msg)
+                  ChatBubble(msg = msg, isLatestMine = msg.isMine && msg.id == latestMineMsgId)
                 }
               }
             }
@@ -1237,6 +1250,7 @@ fun PlayerRoomScreen(
               },
               onQuickReplyTap = { phrase -> onSendChat(phrase) },
               applyImePadding = false,
+              showQuickReplies = !isImeVisible,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             )
           } else {
@@ -1441,13 +1455,24 @@ fun PlayerRoomScreen(
         }
       }
 
-      if (!showChatDrawer && !cinemaFocusMode) {
+      if (!showChatDrawer) {
         ChatCornerToast(
           message = latestToastMessage,
           onClick = onToggleChat,
           modifier = Modifier
-            .align(Alignment.BottomStart)
-            .padding(start = 16.dp, bottom = if (hudVisible) 88.dp else 18.dp),
+            .align(Alignment.BottomEnd)
+            .padding(end = 16.dp, bottom = if (hudVisible) 76.dp else 72.dp),
+        )
+      }
+
+      // Unobtrusive persistent floating chat icon with pulsing unread badge when HUD auto-hides in Fullscreen
+      if (!hudVisible && !showChatDrawer && !session.isSolo && unreadChatCount > 0) {
+        UnreadFloatingChatButton(
+          unreadCount = unreadChatCount,
+          onClick = onToggleChat,
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = 18.dp, bottom = 18.dp),
         )
       }
 
@@ -1664,15 +1689,25 @@ fun PlayerRoomScreen(
                 )
               }
               if (!session.isSolo && !cinemaFocusMode) {
-                IconButton(
-                  onClick = onToggleChat,
-                  modifier = Modifier.testTag("toggle_chat_button"),
-                ) {
-                  Icon(
-                    Icons.AutoMirrored.Rounded.Chat,
-                    contentDescription = stringResource(R.string.cd_chat),
-                    tint = if (showChatDrawer) CinemaCoral else ComposeColor.White,
-                  )
+                Box(contentAlignment = Alignment.Center) {
+                  IconButton(
+                    onClick = onToggleChat,
+                    modifier = Modifier.testTag("toggle_chat_button"),
+                  ) {
+                    Icon(
+                      Icons.AutoMirrored.Rounded.Chat,
+                      contentDescription = stringResource(R.string.cd_chat),
+                      tint = if (showChatDrawer) CinemaCoral else ComposeColor.White,
+                    )
+                  }
+                  if (unreadChatCount > 0) {
+                    UnreadCountBadge(
+                      count = unreadChatCount,
+                      modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-2).dp, y = 4.dp),
+                    )
+                  }
                 }
               }
               Surface(
@@ -1728,6 +1763,8 @@ fun PlayerRoomScreen(
           },
           onQuickReplyTap = { phrase -> onSendChat(phrase) },
           applyImePadding = true,
+          isFullscreenFloating = true,
+          showQuickReplies = !isImeVisible,
           modifier = Modifier
             .align(Alignment.BottomCenter)
             .windowInsetsPadding(WindowInsets.safeDrawing)
@@ -1752,6 +1789,76 @@ fun PlayerRoomScreen(
         )
       }
     }
+  }
+}
+
+@Composable
+private fun UnreadCountBadge(
+  count: Int,
+  modifier: Modifier = Modifier,
+) {
+  val label = if (count > 9) "9+" else count.toString()
+  val pulseTransition = rememberInfiniteTransition(label = "unread_pulse")
+  val scale by pulseTransition.animateFloat(
+    initialValue = 1.0f,
+    targetValue = 1.15f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 650),
+      repeatMode = RepeatMode.Reverse,
+    ),
+    label = "unread_badge_scale",
+  )
+  Surface(
+    color = CinemaCoral,
+    shape = CircleShape,
+    border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.85f)),
+    modifier = modifier
+      .graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+      }
+      .testTag("fullscreen_unread_badge"),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+      color = ComposeColor.White,
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+  }
+}
+
+@Composable
+private fun UnreadFloatingChatButton(
+  unreadCount: Int,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Box(modifier = modifier) {
+    Surface(
+      onClick = onClick,
+      color = ComposeColor.Black.copy(alpha = 0.78f),
+      border = BorderStroke(1.5.dp, CinemaCoral.copy(alpha = 0.9f)),
+      shape = CircleShape,
+      modifier = Modifier
+        .size(48.dp)
+        .testTag("floating_unread_chat_button"),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Rounded.Chat,
+          contentDescription = stringResource(R.string.cd_chat),
+          tint = ComposeColor.White,
+          modifier = Modifier.size(22.dp),
+        )
+      }
+    }
+    UnreadCountBadge(
+      count = unreadCount,
+      modifier = Modifier
+        .align(Alignment.TopEnd)
+        .offset(x = 4.dp, y = (-4).dp),
+    )
   }
 }
 
