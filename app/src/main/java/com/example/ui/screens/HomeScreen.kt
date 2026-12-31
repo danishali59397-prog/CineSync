@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -412,7 +413,12 @@ fun HomeScreen(
             )
           }
         }
-        items(watchHistory.take(5), key = { "hist_${it.key}" }) { entry ->
+        itemsIndexed(
+          items = watchHistory.take(5),
+          key = { index, item ->
+            "hist_${item.roomCode}_${item.mediaRef.hashCode()}_${item.title.hashCode()}_$index"
+          },
+        ) { _, entry ->
           Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,
             border = BorderStroke(1.dp, accentPrimary.copy(alpha = 0.28f)),

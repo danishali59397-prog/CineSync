@@ -94,8 +94,16 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun handleIncomingDeepLink(intent: Intent?) {
-    val data = intent?.data ?: return
+    if (intent == null) return
+    if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+      intent.data = null
+      return
+    }
+    val data = intent.data ?: return
     val raw = data.toString()
+    // Consume immediately so activity recreation / resume never re-opens a stale link
+    intent.data = null
+    setIntent(Intent(intent).apply { this.data = null })
     if (com.example.sync.RoomCrypto.parseDeepLink(raw) != null) {
       viewModel.handleDeepLinkUri(raw)
     }

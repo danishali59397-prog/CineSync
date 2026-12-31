@@ -71,14 +71,33 @@ object WatchHistoryCodec {
     }.sortedBy { it.timestampMs }
   }
 
+  private fun dedupIdentity(entry: WatchHistoryEntry): String {
+    val normMedia = entry.mediaRef.trim().lowercase()
+    val normTitle = entry.title.trim().lowercase()
+    return "${entry.roomCode.trim().uppercase()}|${normMedia.ifBlank { normTitle }}"
+  }
+
+  fun deduplicateHistory(list: List<WatchHistoryEntry>): List<WatchHistoryEntry> {
+    val seen = HashSet<String>()
+    return list
+      .sortedByDescending { it.updatedAtMs }
+      .filter { entry ->
+        val byKey = entry.key.trim()
+        val id = dedupIdentity(entry)
+        seen.add(id) && (byKey.isEmpty() || seen.add("k:$byKey"))
+      }
+      .take(MAX_HISTORY_ENTRIES)
+  }
+
   fun upsertHistory(list: List<WatchHistoryEntry>, entry: WatchHistoryEntry): List<WatchHistoryEntry> {
-    return (listOf(entry) + list.filterNot { it.key == entry.key })
+    val targetId = dedupIdentity(entry)
+    return (listOf(entry) + list.filterNot { it.key == entry.key || dedupIdentity(it) == targetId })
       .sortedByDescending { it.updatedAtMs }
       .take(MAX_HISTORY_ENTRIES)
   }
 
   fun encodeHistory(list: List<WatchHistoryEntry>): String =
-    list.take(MAX_HISTORY_ENTRIES).joinToString("\n") { h ->
+    deduplicateHistory(list).joinToString("\n") { h ->
       listOf(
         sanitizeField(h.key, 64),
         sanitizeField(h.roomCode, 12),
@@ -98,7 +117,7 @@ object WatchHistoryCodec {
 
   fun decodeHistory(raw: String): List<WatchHistoryEntry> {
     if (raw.isBlank()) return emptyList()
-    return raw.lines().mapNotNull { line ->
+    val decoded = raw.lines().mapNotNull { line ->
       val p = line.split('|')
       if (p.size < 13) return@mapNotNull null
       WatchHistoryEntry(
@@ -116,7 +135,8 @@ object WatchHistoryCodec {
         sceneOffsetMs = p[11].toLongOrNull() ?: 0L,
         updatedAtMs = p[12].toLongOrNull() ?: 0L,
       )
-    }.sortedByDescending { it.updatedAtMs }.take(MAX_HISTORY_ENTRIES)
+    }
+    return deduplicateHistory(decoded)
   }
 
   private fun sanitizeField(value: String, maxLen: Int): String =
