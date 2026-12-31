@@ -3401,6 +3401,16 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         val decoded = SharedQueueReducer.decodeQueue(event.text)
         _sharedQueue.value = decoded
       }
+      SyncEventType.PLAYBACK_SPEED -> {
+        if (event.senderId == selfSenderId) return
+        val raw = event.text.toFloatOrNull() ?: return
+        val speed = com.example.flagship.PlaybackSpeedSync.normalize(raw)
+        exoPlayer?.setPlaybackSpeed(speed)
+        ytHandle.webView?.post {
+          ytHandle.webView?.evaluateJavascript("try{if(player&&player.setPlaybackRate)player.setPlaybackRate($speed);}catch(e){}", null)
+        }
+        showTransientStatusPill("${event.senderName} set speed ${com.example.flagship.PlaybackSpeedSync.formatLabel(speed)}")
+      }
       SyncEventType.BOOKMARK_ADD -> {
         val bm = SceneBookmark(
           id = event.messageId.ifBlank { UUID.randomUUID().toString().take(8) },

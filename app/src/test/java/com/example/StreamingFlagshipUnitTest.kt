@@ -1,0 +1,107 @@
+package com.example
+
+import com.example.flagship.AmbilightColorClamp
+import com.example.flagship.AudioDuckingController
+import com.example.flagship.MediaChunkTransfer
+import com.example.flagship.PlaybackSpeedSync
+import com.example.flagship.ReconnectBackoff
+import com.example.flagship.SrtSubtitleParser
+import com.example.flagship.StreamSnifferFilter
+import com.example.flagship.ViewOnceMediaState
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StreamingFlagshipUnitTest {
+
+  @Test
+  fun streamSniffer_detectsHlsAndMp4WithHeadersAndRejectsAdsAndSegments() {
+    val hls = StreamSnifferFilter.inspect(
+      rawUrl = "https://cdn.example.com/movie/master.m3u8?token=abc",
+      requestHeaders = mapOf("Referer" to "https://site.example.com/watch", "User-Agent" to "CineSyncAgent/1.0"),
+      pageTitle = "Interstellar",
+    )
+    assertNotNull(hls)
+    assertTrue(hls!!.isHls)
+    assertEquals("https://site.example.com/watch", hls.referer)
+    assertEquals("CineSyncAgent/1.0", hls.userAgent)
+    assertEquals("Interstellar", hls.title)
+
+    assertNotNull(StreamSnifferFilter.inspect("https://cdn.example.com/video.mp4"))
+    assertNull(StreamSnifferFilter.inspect("https://cdn.example.com/seg_001.ts"))
+    assertNull(StreamSnifferFilter.inspect("https://doubleclick.net/ad.mp4"))
+  }
+
+  @Test
+  fun srtParser_parsesTimestampsAndAppliesTimingNudge() {
+    val srt = """
+      1
+      00:00:10,000 --> 00:00:14,500
+      Hello world
+
+      2
+      00:01:02,250 --> 00:01:05,000
+      Second line
+      continued
+    """.trimIndent()
+    val cues = SrtSubtitleParser.parse(srt)
+    assertEquals(2, cues.size)
+    assertEquals("Hello world", SrtSubtitleParser.findActiveCue(cues, 12_000L)?.text)
+    // +500ms timing nudge brings 9.6s into cue 1
+    assertEquals("Hello world", SrtSubtitleParser.findActiveCue(cues, 9_600L, offsetMs = 500L)?.text)
+    assertEquals("Second line\ncontinued", SrtSubtitleParser.findActiveCue(cues, 63_000L)?.text)
+  }
+
+  @Test
+  fun mediaChunkTransfer_enforcesLimitsAndReassemblesWithChecksum() {
+    assertEquals("cinesync/room1/media", MediaChunkTransfer.mediaSubTopic("cinesync/room1"))
+
+    val photo = ByteArray(40 * 1024) { (it % 127).toByte() }
+    val chunks = MediaChunkTransfer.split("tx-1", "PHOTO", photo, viewOnce = true).getOrThrow()
+    assertTrue(chunks.all { it.payload.size <= MediaChunkTransfer.MAX_CHUNK_BYTES })
+    val rebuilt = MediaChunkTransfer.reassemble(chunks.reversed()).getOrThrow()
+    assertArrayEquals(photo, rebuilt)
+
+    val oversizedPhoto = ByteArray(MediaChunkTransfer.MAX_PHOTO_BYTES + 10)
+    assertTrue(MediaChunkTransfer.split("tx-2", "PHOTO", oversizedPhoto).isFailure)
+    val oversizedVoice = ByteArray(MediaChunkTransfer.MAX_VOICE_BYTES + 10)
+    assertTrue(MediaChunkTransfer.split("tx-3", "VOICE", oversizedVoice).isFailure)
+  }
+
+  @Test
+  fun viewOnceMediaState_wipesBytesAndMarksOpened() {
+    val secret = byteArrayOf(1, 2, 3, 4, 5)
+    val state = ViewOnceMediaState(secret)
+    assertEquals("🔒 View-Once Photo", state.statusLabel)
+    assertNotNull(state.peek())
+    state.markOpenedAndWipe()
+    assertEquals("Opened", state.statusLabel)
+    assertNull(state.peek())
+    assertTrue(secret.all { it == 0.toByte() })
+  }
+
+  @Test
+  fun ambilightSpeedReconnectAndDucking_workDeterministically() {
+    val brightWhite = 0xFFFFFFFF.toInt()
+    val clamped = AmbilightColorClamp.clampDarkSafeRgb(brightWhite)
+    val lum = AmbilightColorClamp.luminance(clamped)
+    assertTrue("Expected dark-safe luminance, got $lum", lum in 0.12f..0.38f)
+
+    assertEquals(1.25f, PlaybackSpeedSync.nextSpeed(1.0f), 0.001f)
+    assertEquals(0.75f, PlaybackSpeedSync.nextSpeed(2.0f), 0.001f)
+    assertEquals("1.5x", PlaybackSpeedSync.formatLabel(1.5f))
+
+    assertEquals(1_000L, ReconnectBackoff.delayForAttempt(0))
+    assertEquals(2_000L, ReconnectBackoff.delayForAttempt(1))
+    assertEquals(4_000L, ReconnectBackoff.delayForAttempt(2))
+    assertEquals(4_000L, ReconnectBackoff.delayForAttempt(9))
+
+    assertEquals(25, AudioDuckingController.youtubeVolumeFor(voiceNotePlaying = true))
+    assertEquals(100, AudioDuckingController.youtubeVolumeFor(voiceNotePlaying = false))
+    assertEquals(0.25f, AudioDuckingController.exoVolumeFor(voiceNotePlaying = true), 0.001f)
+    assertEquals(1.0f, AudioDuckingController.exoVolumeFor(voiceNotePlaying = false), 0.001f)
+  }
+}

@@ -101,6 +101,7 @@ enum class SyncEventType {
   CHAT_TYPING,
   CHANGE_VIDEO,
   QUEUE_SYNC,
+  PLAYBACK_SPEED,
 }
 
 @Immutable

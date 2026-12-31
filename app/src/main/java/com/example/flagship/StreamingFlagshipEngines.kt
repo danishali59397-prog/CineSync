@@ -1,0 +1,292 @@
+package com.example.flagship
+
+import java.util.zip.CRC32
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Pure-JVM flagship streaming engines for CineSync.
+ * Zero Android framework dependencies so every engine is 100% unit-testable on JVM.
+ */
+
+data class DetectedStream(
+  val url: String,
+  val isHls: Boolean,
+  val referer: String = "",
+  val userAgent: String = "",
+  val title: String = "",
+)
+
+/**
+ * Filters intercepted WebView requests to detect playable `.m3u8` (HLS) and `.mp4` streams
+ * while ignoring ads, trackers, and tiny media segments.
+ */
+object StreamSnifferFilter {
+  private val AD_HOSTS = listOf(
+    "doubleclick.net",
+    "googlesyndication.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "adservice.google",
+    "facebook.com/tr",
+    "analytics.",
+    "pixel.",
+    "tracker.",
+  )
+
+  private val IGNORED_EXTENSIONS = listOf(".ts", ".m4s", ".vtt", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".woff", ".css", ".js")
+
+  fun inspect(
+    rawUrl: String,
+    requestHeaders: Map<String, String> = emptyMap(),
+    pageUrl: String = "",
+    pageTitle: String = "",
+  ): DetectedStream? {
+    val cleanUrl = rawUrl.trim()
+    if (cleanUrl.isEmpty()) return null
+    val lower = cleanUrl.lowercase()
+    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
+    if (AD_HOSTS.any { lower.contains(it) }) return null
+
+    val pathOnly = lower.substringBefore('?').substringBefore('#')
+    if (IGNORED_EXTENSIONS.any { pathOnly.endsWith(it) }) return null
+
+    val isHls = pathOnly.endsWith(".m3u8") || lower.contains(".m3u8?")
+    val isMp4 = pathOnly.endsWith(".mp4") || lower.contains(".mp4?")
+    if (!isHls && !isMp4) return null
+
+    // Ignore obvious tiny preview/ad clips
+    if (lower.contains("preview") && lower.contains("thumb")) return null
+
+    val referer = requestHeaders.entries
+      .firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+      ?.takeIf { it.isNotBlank() }
+      ?: pageUrl.trim()
+    val userAgent = requestHeaders.entries
+      .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+      ?.takeIf { it.isNotBlank() }
+      ?: ""
+    val label = pageTitle.trim().takeIf { it.isNotBlank() }
+      ?: cleanUrl.substringBefore('?').substringAfterLast('/').ifBlank {
+        if (isHls) "HLS Stream" else "MP4 Stream"
+      }
+
+    return DetectedStream(
+      url = cleanUrl,
+      isHls = isHls,
+      referer = referer,
+      userAgent = userAgent,
+      title = label.take(64),
+    )
+  }
+}
+
+data class SrtCue(
+  val index: Int,
+  val startMs: Long,
+  val endMs: Long,
+  val text: String,
+)
+
+/**
+ * Pure-JVM `.srt` subtitle parser and timing-offset lookup (`±0.5s` nudge).
+ */
+object SrtSubtitleParser {
+  private val TIMESTAMP_LINE_REGEX = Regex(
+    """(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})""",
+  )
+
+  fun parse(srtContent: String): List<SrtCue> {
+    if (srtContent.isBlank()) return emptyList()
+    val normalized = srtContent.replace("\r\n", "\n").replace('\r', '\n').trim()
+    val blocks = normalized.split(Regex("""\n{2,}"""))
+    val out = ArrayList<SrtCue>(blocks.size)
+    for (block in blocks) {
+      val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
+      if (lines.size < 2) continue
+      val timeLineIdx = lines.indexOfFirst { TIMESTAMP_LINE_REGEX.containsMatchIn(it) }
+      if (timeLineIdx < 0) continue
+      val match = TIMESTAMP_LINE_REGEX.find(lines[timeLineIdx]) ?: continue
+      val g = match.groupValues
+      val startMs = toMillis(g[1], g[2], g[3], g[4])
+      val endMs = toMillis(g[5], g[6], g[7], g[8])
+      if (endMs <= startMs) continue
+      val text = lines.drop(timeLineIdx + 1).joinToString("\n").trim()
+      if (text.isEmpty()) continue
+      val idx = if (timeLineIdx > 0) lines[timeLineIdx - 1].toIntOrNull() ?: (out.size + 1) else out.size + 1
+      out.add(SrtCue(index = idx, startMs = startMs, endMs = endMs, text = text))
+    }
+    return out.sortedBy { it.startMs }
+  }
+
+  fun findActiveCue(cues: List<SrtCue>, positionMs: Long, offsetMs: Long = 0L): SrtCue? {
+    val adjusted = positionMs + offsetMs
+    return cues.firstOrNull { adjusted in it.startMs..it.endMs }
+  }
+
+  private fun toMillis(h: String, m: String, s: String, ms: String): Long =
+    h.toLong() * 3_600_000L + m.toLong() * 60_000L + s.toLong() * 1_000L + ms.toLong()
+}
+
+data class MediaChunkPacket(
+  val transferId: String,
+  val mediaType: String, // "VOICE" or "PHOTO"
+  val chunkIndex: Int,
+  val totalChunks: Int,
+  val totalChecksum: Long,
+  val payload: ByteArray,
+  val viewOnce: Boolean = false,
+)
+
+/**
+ * Dedicated paced chunk splitter/reassembler for `<roomTopic>/media` (`qos = 0`, `retained = false`).
+ * Enforces strict 4GB-safe size caps: `<= 65KB` photos, `<= 135KB` voice notes, `<= 14KB` per chunk.
+ */
+object MediaChunkTransfer {
+  const val MAX_CHUNK_BYTES = 14 * 1024
+  const val CHUNK_DELAY_MS = 60L
+  const val MAX_PHOTO_BYTES = 65 * 1024
+  const val MAX_VOICE_BYTES = 135 * 1024
+
+  fun mediaSubTopic(roomTopic: String): String =
+    "${roomTopic.trimEnd('/')}/media"
+
+  fun maxBytesFor(mediaType: String): Int =
+    if (mediaType.equals("PHOTO", ignoreCase = true)) MAX_PHOTO_BYTES else MAX_VOICE_BYTES
+
+  fun crc32(bytes: ByteArray): Long {
+    val crc = CRC32()
+    crc.update(bytes)
+    return crc.value
+  }
+
+  fun split(
+    transferId: String,
+    mediaType: String,
+    data: ByteArray,
+    viewOnce: Boolean = false,
+    maxChunkBytes: Int = MAX_CHUNK_BYTES,
+  ): Result<List<MediaChunkPacket>> = runCatching {
+    require(data.isNotEmpty()) { "Empty media payload" }
+    val limit = maxBytesFor(mediaType)
+    require(data.size <= limit) { "$mediaType exceeds limit (${data.size} > $limit bytes)" }
+    val safeChunkSize = maxChunkBytes.coerceIn(1024, MAX_CHUNK_BYTES)
+    val totalChunks = (data.size + safeChunkSize - 1) / safeChunkSize
+    val checksum = crc32(data)
+    List(totalChunks) { idx ->
+      val from = idx * safeChunkSize
+      val to = min(data.size, from + safeChunkSize)
+      MediaChunkPacket(
+        transferId = transferId,
+        mediaType = mediaType.uppercase(),
+        chunkIndex = idx,
+        totalChunks = totalChunks,
+        totalChecksum = checksum,
+        payload = data.copyOfRange(from, to),
+        viewOnce = viewOnce,
+      )
+    }
+  }
+
+  fun reassemble(chunks: List<MediaChunkPacket>): Result<ByteArray> = runCatching {
+    require(chunks.isNotEmpty()) { "No chunks to reassemble" }
+    val expectedTotal = chunks.first().totalChunks
+    val expectedChecksum = chunks.first().totalChecksum
+    require(chunks.size == expectedTotal) { "Incomplete transfer (${chunks.size}/$expectedTotal)" }
+    val ordered = chunks.sortedBy { it.chunkIndex }
+    val totalSize = ordered.sumOf { it.payload.size }
+    val out = ByteArray(totalSize)
+    var offset = 0
+    for (chunk in ordered) {
+      System.arraycopy(chunk.payload, 0, out, offset, chunk.payload.size)
+      offset += chunk.payload.size
+    }
+    require(crc32(out) == expectedChecksum) { "Checksum mismatch" }
+    out
+  }
+}
+
+/**
+ * View-Once snap state that wipes bytes from RAM immediately on close and marks status "Opened".
+ */
+class ViewOnceMediaState(
+  private var data: ByteArray?,
+  var opened: Boolean = false,
+) {
+  val statusLabel: String
+    get() = if (opened) "Opened" else "🔒 View-Once Photo"
+
+  fun peek(): ByteArray? = if (opened) null else data
+
+  fun markOpenedAndWipe() {
+    data?.fill(0)
+    data = null
+    opened = true
+  }
+}
+
+/**
+ * Clamps extracted RGB accent colors so Ambilight stays dark-safe and high-contrast
+ * on the Midnight Neo-Cinema UI.
+ */
+object AmbilightColorClamp {
+  fun clampDarkSafeRgb(argb: Int): Int {
+    val r = ((argb shr 16) and 0xFF) / 255f
+    val g = ((argb shr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    val lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
+    val targetLum = lum.coerceIn(0.14f, 0.34f)
+    val scale = if (lum > 0.001f) targetLum / lum else 1f
+    val cr = (r * scale).coerceIn(0.06f, 0.55f)
+    val cg = (g * scale).coerceIn(0.06f, 0.55f)
+    val cb = (b * scale).coerceIn(0.10f, 0.65f)
+    return (0xFF shl 24) or
+      ((cr * 255f).toInt() shl 16) or
+      ((cg * 255f).toInt() shl 8) or
+      (cb * 255f).toInt()
+  }
+
+  fun luminance(argb: Int): Float {
+    val r = ((argb shr 16) and 0xFF) / 255f
+    val g = ((argb shr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    return 0.2126f * r + 0.7152f * g + 0.0722f * b
+  }
+}
+
+object PlaybackSpeedSync {
+  val SUPPORTED_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+  fun normalize(speed: Float): Float =
+    SUPPORTED_SPEEDS.minByOrNull { kotlin.math.abs(it - speed) } ?: 1.0f
+
+  fun nextSpeed(current: Float): Float {
+    val idx = SUPPORTED_SPEEDS.indexOfFirst { kotlin.math.abs(it - current) < 0.01f }
+    return if (idx < 0) 1.0f else SUPPORTED_SPEEDS[(idx + 1) % SUPPORTED_SPEEDS.size]
+  }
+
+  fun formatLabel(speed: Float): String =
+    if (speed == 1.0f) "1x" else "${speed}x".replace(".0x", "x")
+}
+
+object ReconnectBackoff {
+  private val DELAYS_MS = listOf(1_000L, 2_000L, 4_000L)
+
+  fun delayForAttempt(attemptIndex: Int): Long {
+    val clamped = max(0, min(attemptIndex, DELAYS_MS.lastIndex))
+    return DELAYS_MS[clamped]
+  }
+}
+
+object AudioDuckingController {
+  const val DUCKED_YT_VOLUME = 25
+  const val NORMAL_YT_VOLUME = 100
+  const val DUCKED_EXO_VOLUME = 0.25f
+  const val NORMAL_EXO_VOLUME = 1.0f
+
+  fun youtubeVolumeFor(voiceNotePlaying: Boolean): Int =
+    if (voiceNotePlaying) DUCKED_YT_VOLUME else NORMAL_YT_VOLUME
+
+  fun exoVolumeFor(voiceNotePlaying: Boolean): Float =
+    if (voiceNotePlaying) DUCKED_EXO_VOLUME else NORMAL_EXO_VOLUME
+}

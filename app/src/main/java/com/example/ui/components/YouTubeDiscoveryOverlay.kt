@@ -602,6 +602,11 @@ private fun DiscoveryPanelContent(
         selected = activeTab == 1,
         onClick = { activeTab = 1 },
       )
+      CompactTabChip(
+        label = "🌐 Web",
+        selected = activeTab == 2,
+        onClick = { activeTab = 2 },
+      )
       Spacer(Modifier.weight(1f))
       if (activeSearchQuery.isBlank() && activeTab == 0) {
         IconButton(
@@ -618,6 +623,17 @@ private fun DiscoveryPanelContent(
           )
         }
       }
+    }
+
+    if (activeTab == 2) {
+      com.example.flagship.WebStreamSnifferSheet(
+        visible = true,
+        onPlayStream = { stream ->
+          onPlayDirectLink(stream.url, stream.title)
+        },
+        onDismiss = { activeTab = 0 },
+      )
+      return
     }
 
     HorizontalDivider(color = RowDivider, thickness = 0.6.dp, modifier = Modifier.padding(top = 4.dp))
