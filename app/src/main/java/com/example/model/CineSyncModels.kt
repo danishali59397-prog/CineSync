@@ -99,6 +99,8 @@ enum class SyncEventType {
   CHAT_SEEN,
   CHAT_REACT,
   CHAT_TYPING,
+  CHANGE_VIDEO,
+  QUEUE_SYNC,
 }
 
 @Immutable

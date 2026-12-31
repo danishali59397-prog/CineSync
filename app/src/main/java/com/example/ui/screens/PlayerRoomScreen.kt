@@ -162,6 +162,9 @@ import com.example.model.WatchMode
 import com.example.perf.LowRamPerformanceGuard
 import com.example.player.DualSubtitleEngine
 import com.example.player.SubtitleCue
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.example.discovery.SharedQueueItem
+import com.example.discovery.YouTubeVideoItem
 import com.example.player.YouTubePlayerHandle
 import com.example.player.YouTubePlayerHost
 import com.example.sync.PartnerPresenceSnapshot
@@ -170,6 +173,8 @@ import com.example.ui.components.ChatBubble
 import com.example.ui.components.ChatCornerToast
 import com.example.ui.components.ChatDrawerOverlay
 import com.example.ui.components.CinemaTypingBar
+import com.example.ui.components.CompactDiscoveryPanel
+import com.example.ui.components.FloatingSearchHandle
 import com.example.ui.components.NewMessageJumpPill
 import com.example.ui.components.PartnerTypingPill
 import com.example.ui.components.FloatingReactionsLayer
@@ -333,6 +338,12 @@ fun PlayerRoomScreen(
   onChooseLocalMovie: () -> Unit = {},
   onOpenMoreTools: () -> Unit = {},
   showQuickTypeBarRequest: Boolean = false,
+  sharedQueue: List<SharedQueueItem> = emptyList(),
+  onPlayDiscoveryVideo: (YouTubeVideoItem) -> Unit = {},
+  onPlayDiscoveryDirectLink: (String, String) -> Unit = { _, _ -> },
+  onAddToSharedQueue: (YouTubeVideoItem) -> Unit = {},
+  onPlaySharedQueueItem: (SharedQueueItem) -> Unit = {},
+  onRemoveFromSharedQueue: (String) -> Unit = {},
   onConsumeQuickTypeRequest: () -> Unit = {},
   // V5 Host-Only Streaming + Smart Brain + Cinema Fun Props
   webrtcHandle: WebRtcP2pHandle? = null,
@@ -367,6 +378,7 @@ fun PlayerRoomScreen(
   val audioManager = remember(context) {
     context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
   }
+  var showDiscoveryPanel by remember { mutableStateOf(false) }
 
   // Proper Immersive Mode in Landscape Fullscreen; visible system bars in Portrait
   LaunchedEffect(isLandscape, inPipMode) {
@@ -2238,6 +2250,38 @@ fun PlayerRoomScreen(
           modifier = Modifier.align(Alignment.CenterEnd),
         )
       }
+    }
+
+    // Side Floating YouTube Search Handle (Portrait & Fullscreen)
+    if (!inPipMode) {
+      FloatingSearchHandle(
+        visible = !showDiscoveryPanel && !(isLandscape && showChatDrawer),
+        onClick = { showDiscoveryPanel = true },
+        modifier = Modifier
+          .align(Alignment.CenterEnd)
+          .padding(end = 0.dp),
+      )
+      CompactDiscoveryPanel(
+        visible = showDiscoveryPanel,
+        isFullscreen = isLandscape,
+        currentVideoId = if (session.watchMode == WatchMode.YOUTUBE) session.mediaRef else "",
+        currentVideoTitle = session.mediaTitle,
+        queue = sharedQueue,
+        onPlayVideo = onPlayDiscoveryVideo,
+        onPlayDirectLink = onPlayDiscoveryDirectLink,
+        onAddToQueue = onAddToSharedQueue,
+        onPlayQueueItem = onPlaySharedQueueItem,
+        onRemoveQueueItem = onRemoveFromSharedQueue,
+        onDismiss = { showDiscoveryPanel = false },
+        modifier = if (isLandscape) {
+          Modifier.align(Alignment.CenterEnd)
+        } else {
+          Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .fillMaxHeight(0.58f)
+        },
+      )
     }
   }
 }

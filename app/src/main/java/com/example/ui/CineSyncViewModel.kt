@@ -23,6 +23,10 @@ import com.example.CineSyncApplication
 import com.example.cinema.CinemaHaptics
 import com.example.cinema.CinemaSleepTimer
 import com.example.cinema.ClarityRewindState
+import com.example.discovery.ChangeVideoDedupGuard
+import com.example.discovery.SharedQueueItem
+import com.example.discovery.SharedQueueReducer
+import com.example.discovery.YouTubeVideoItem
 import com.example.cinema.IntermissionState
 import com.example.cinema.LivePoll
 import com.example.cinema.MemoryCardRenderer
@@ -211,6 +215,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val youtubeErrorInfo: StateFlow<SmartMediaBrain.YouTubeErrorInfo?> = _youtubeErrorInfo.asStateFlow()
   private val _showChangeVideoDialog = MutableStateFlow(false)
   val showChangeVideoDialog: StateFlow<Boolean> = _showChangeVideoDialog.asStateFlow()
+  private val _sharedQueue = MutableStateFlow<List<SharedQueueItem>>(emptyList())
+  val sharedQueue: StateFlow<List<SharedQueueItem>> = _sharedQueue.asStateFlow()
+  private val changeVideoDedupGuard = ChangeVideoDedupGuard()
   private val _activeStreamQuality = MutableStateFlow(StreamQualityPreset.SMOOTH_480P)
   val activeStreamQuality: StateFlow<StreamQualityPreset> = _activeStreamQuality.asStateFlow()
   private val _showDurationMismatchSlider = MutableStateFlow(false)
@@ -963,6 +970,175 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
     if (!s.isSolo) emitRoomSyncState()
     showTransientStatusPill("Loaded: $title")
+  }
+
+  fun playDiscoveryVideo(item: YouTubeVideoItem) {
+    val s = _activeSession.value ?: return
+    if (item.isDirectUrl) {
+      playDiscoveryDirectLink(item.sourceUrl, item.title)
+      return
+    }
+    if (s.controlPolicy == ControlPolicy.HOST_ONLY && !s.isHost) {
+      addToSharedQueue(item)
+      addSystemMessage("💡 ${displayName.value.ifBlank { "You" }} suggested \"${item.title.ifBlank { item.videoId }}\" (added to Up Next)")
+      showTransientStatusPill("Host Only — added to Up Next")
+      return
+    }
+    val eventId = UUID.randomUUID().toString().take(12)
+    val cleanTitle = item.title.trim().ifBlank { "YouTube (${item.videoId})" }
+    changeVideoDedupGuard.markProcessed(eventId)
+    applySyncedVideoChange(
+      isYouTube = true,
+      mediaRef = item.videoId,
+      title = cleanTitle,
+      senderName = displayName.value.ifBlank { "You" },
+      shouldAutoPlay = true,
+    )
+    if (!s.isSolo) {
+      emitEvent(
+        SyncEventType.CHANGE_VIDEO,
+        watchMode = WatchMode.YOUTUBE,
+        mediaRef = item.videoId,
+        mediaTitle = cleanTitle,
+        text = item.sourceUrl,
+        messageId = eventId,
+      )
+    }
+  }
+
+  fun playDiscoveryDirectLink(url: String, title: String) {
+    val s = _activeSession.value ?: return
+    val cleanUrl = url.trim()
+    if (cleanUrl.isBlank()) return
+    val cleanTitle = title.trim().ifBlank { "Direct Stream" }
+    if (s.controlPolicy == ControlPolicy.HOST_ONLY && !s.isHost) {
+      val qItem = SharedQueueItem(
+        id = UUID.randomUUID().toString().take(10),
+        videoId = "",
+        title = cleanTitle,
+        sourceUrl = cleanUrl,
+        addedBy = displayName.value.ifBlank { "You" },
+        isDirectUrl = true,
+      )
+      val next = SharedQueueReducer.addItem(_sharedQueue.value, qItem)
+      if (next != _sharedQueue.value) {
+        _sharedQueue.value = next
+        if (!s.isSolo) emitQueueSync(next)
+      }
+      addSystemMessage("💡 ${displayName.value.ifBlank { "You" }} suggested \"$cleanTitle\" (added to Up Next)")
+      showTransientStatusPill("Host Only — added to Up Next")
+      return
+    }
+    val eventId = UUID.randomUUID().toString().take(12)
+    changeVideoDedupGuard.markProcessed(eventId)
+    applySyncedVideoChange(
+      isYouTube = false,
+      mediaRef = cleanUrl,
+      title = cleanTitle,
+      senderName = displayName.value.ifBlank { "You" },
+      shouldAutoPlay = true,
+    )
+    if (!s.isSolo) {
+      emitEvent(
+        SyncEventType.CHANGE_VIDEO,
+        watchMode = WatchMode.DIRECT_URL,
+        mediaRef = cleanUrl,
+        mediaTitle = cleanTitle,
+        text = cleanUrl,
+        messageId = eventId,
+      )
+    }
+  }
+
+  fun addToSharedQueue(item: YouTubeVideoItem) {
+    val s = _activeSession.value ?: return
+    val qItem = SharedQueueItem(
+      id = UUID.randomUUID().toString().take(10),
+      videoId = item.videoId,
+      title = item.title.trim().ifBlank { item.videoId },
+      channel = item.channel,
+      duration = item.duration,
+      sourceUrl = item.sourceUrl,
+      addedBy = displayName.value.ifBlank { "You" },
+      isDirectUrl = item.isDirectUrl,
+    )
+    val next = SharedQueueReducer.addItem(_sharedQueue.value, qItem)
+    if (next == _sharedQueue.value) {
+      showTransientStatusPill(
+        if (_sharedQueue.value.size >= SharedQueueReducer.MAX_QUEUE_ITEMS) "Up Next queue is full (20)"
+        else "Already in Up Next",
+      )
+      return
+    }
+    _sharedQueue.value = next
+    if (!s.isSolo) emitQueueSync(next)
+    showTransientStatusPill("Added to Up Next (${next.size})")
+  }
+
+  fun removeFromSharedQueue(id: String) {
+    val s = _activeSession.value ?: return
+    val next = SharedQueueReducer.removeItem(_sharedQueue.value, id)
+    if (next == _sharedQueue.value) return
+    _sharedQueue.value = next
+    if (!s.isSolo) emitQueueSync(next)
+  }
+
+  fun playSharedQueueItem(item: SharedQueueItem) {
+    val videoItem = YouTubeVideoItem(
+      videoId = item.videoId,
+      title = item.title,
+      channel = item.channel,
+      duration = item.duration,
+      sourceUrl = item.resolvedSourceUrl,
+      isDirectUrl = item.isDirectUrl,
+    )
+    removeFromSharedQueue(item.id)
+    playDiscoveryVideo(videoItem)
+  }
+
+  private fun emitQueueSync(queue: List<SharedQueueItem>) {
+    emitEvent(
+      SyncEventType.QUEUE_SYNC,
+      text = SharedQueueReducer.encodeQueue(queue),
+      messageId = UUID.randomUUID().toString().take(10),
+    )
+  }
+
+  private fun applySyncedVideoChange(
+    isYouTube: Boolean,
+    mediaRef: String,
+    title: String,
+    senderName: String,
+    shouldAutoPlay: Boolean,
+  ) {
+    val s = _activeSession.value ?: return
+    val cleanTitle = title.trim().ifBlank { if (isYouTube) "YouTube ($mediaRef)" else "Direct Stream" }
+    _youtubeErrorInfo.value = null
+    _natBlocked.value = false
+    httpMovieServer.stop()
+    webrtcHandle.release()
+    val updated = s.copy(
+      watchMode = if (isYouTube) WatchMode.YOUTUBE else WatchMode.DIRECT_URL,
+      hostStreamMode = HostStreamMode.SYNC_ONLY,
+      mediaRef = mediaRef,
+      mediaTitle = cleanTitle,
+    )
+    _activeSession.value = updated
+    pendingSeekOnReadyMs = 0L
+    lastHostPosMs = 0L
+    lastHostSentAtMs = 0L
+    if (isYouTube) {
+      releaseExoPlayer()
+      _ytPositionMs.value = 0L
+      _ytDurationMs.value = 0L
+      _ytShowTapToResume.value = false
+      pendingPlayOnReady = shouldAutoPlay
+      // Reuse the single persistent WebView via loadVideoById (never recreate WebView or reconnect emqx)
+      ytHandle.loadVideo(mediaRef, 0.0, shouldPlay = shouldAutoPlay)
+    } else {
+      prepareMediaPlayer(updated)
+    }
+    addSystemMessage("🎬 $senderName played \"$cleanTitle\"")
   }
 
   fun playAnywayFromHold() {
@@ -2068,6 +2244,23 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     if (!suppressLocalBroadcast && !presenceTracker.isLocalEventSuppressed(now) && stateCode in listOf(1, 2, 0)) {
       _isPlaying.value = playing
       if (!playing) cancelYouTubeStuckRecovery()
+      if (stateCode == 0 && _activeSession.value?.isHost == true && _sharedQueue.value.isNotEmpty()) {
+        val (nextItem, remaining) = SharedQueueReducer.advance(_sharedQueue.value)
+        if (nextItem != null) {
+          _sharedQueue.value = remaining
+          if (_activeSession.value?.isSolo == false) emitQueueSync(remaining)
+          playDiscoveryVideo(
+            YouTubeVideoItem(
+              videoId = nextItem.videoId,
+              title = nextItem.title,
+              channel = nextItem.channel,
+              duration = nextItem.duration,
+              sourceUrl = nextItem.resolvedSourceUrl,
+              isDirectUrl = nextItem.isDirectUrl,
+            ),
+          )
+        }
+      }
     }
   }
 
@@ -3189,6 +3382,25 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         }
       }
       SyncEventType.QUEUE_CANCEL -> cancelNextEpisodeCountdown(emitToPartner = false)
+      SyncEventType.CHANGE_VIDEO -> {
+        if (event.senderId == selfSenderId) return
+        if (!changeVideoDedupGuard.shouldProcess(event.messageId)) return
+        val isYt = event.watchMode == WatchMode.YOUTUBE
+        val targetRef = event.mediaRef.trim()
+        if (targetRef.isBlank()) return
+        applySyncedVideoChange(
+          isYouTube = isYt,
+          mediaRef = targetRef,
+          title = event.mediaTitle.ifBlank { if (isYt) "YouTube ($targetRef)" else "Direct Stream" },
+          senderName = event.senderName.ifBlank { "Partner" },
+          shouldAutoPlay = true,
+        )
+      }
+      SyncEventType.QUEUE_SYNC -> {
+        if (event.senderId == selfSenderId) return
+        val decoded = SharedQueueReducer.decodeQueue(event.text)
+        _sharedQueue.value = decoded
+      }
       SyncEventType.BOOKMARK_ADD -> {
         val bm = SceneBookmark(
           id = event.messageId.ifBlank { UUID.randomUUID().toString().take(8) },

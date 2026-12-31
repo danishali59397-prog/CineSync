@@ -1,0 +1,854 @@
+package com.example.ui.components
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.discovery.DetectedSmartLink
+import com.example.discovery.DiscoverySmartLink
+import com.example.discovery.SharedQueueItem
+import com.example.discovery.YouTubeDiscoveryService
+import com.example.discovery.YouTubeVideoItem
+import com.example.ui.theme.CinemaCoral
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val CinemaIndigo = Color(0xFF6366F1)
+private val PanelBg = Color(0xE80C111C)
+private val HandleBg = Color(0xCC131926)
+private val HandleBorder = Color(0x806366F1)
+private val RowDivider = Color(0x1FFFFFFF)
+private val MutedText = Color(0xFF94A3B8)
+private val SubtleCard = Color(0xFF141B2B)
+
+/**
+ * Minimal, unobtrusive, vertically-draggable floating search pill docked to the right edge.
+ * Dragging strictly runs in the draw phase via [Modifier.graphicsLayer].
+ */
+@Composable
+fun FloatingSearchHandle(
+  visible: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (!visible) return
+  var dragOffsetY by rememberSaveable { mutableFloatStateOf(0f) }
+
+  Surface(
+    shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+    color = HandleBg,
+    border = BorderStroke(0.8.dp, HandleBorder),
+    modifier = modifier
+      .graphicsLayer {
+        translationY = dragOffsetY
+        alpha = 0.72f
+      }
+      .pointerInput(Unit) {
+        detectVerticalDragGestures { change, dragAmount ->
+          change.consume()
+          dragOffsetY = (dragOffsetY + dragAmount).coerceIn(-360f, 360f)
+        }
+      }
+      .clickable(onClick = onClick),
+  ) {
+    Box(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Search,
+        contentDescription = "Search YouTube",
+        tint = Color.White,
+        modifier = Modifier.size(19.dp),
+      )
+    }
+  }
+}
+
+/**
+ * Compact YouTube-style discovery & shared "Up Next" queue panel.
+ * Portrait: covers ONLY the bottom area below the movie screen.
+ * Fullscreen: right-side drawer (320.dp) with translucent dark fill (zero Modifier.blur()).
+ */
+@Composable
+fun CompactDiscoveryPanel(
+  visible: Boolean,
+  isFullscreen: Boolean,
+  currentVideoId: String,
+  currentVideoTitle: String,
+  queue: List<SharedQueueItem>,
+  onPlayVideo: (YouTubeVideoItem) -> Unit,
+  onPlayDirectLink: (url: String, title: String) -> Unit,
+  onAddToQueue: (YouTubeVideoItem) -> Unit,
+  onPlayQueueItem: (SharedQueueItem) -> Unit,
+  onRemoveQueueItem: (String) -> Unit,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (visible) {
+    BackHandler(onBack = onDismiss)
+  }
+
+  val enterAnim = if (isFullscreen) {
+    slideInHorizontally { it } + fadeIn()
+  } else {
+    slideInVertically { it } + fadeIn()
+  }
+  val exitAnim = if (isFullscreen) {
+    slideOutHorizontally { it } + fadeOut()
+  } else {
+    slideOutVertically { it } + fadeOut()
+  }
+
+  AnimatedVisibility(
+    visible = visible,
+    enter = enterAnim,
+    exit = exitAnim,
+    modifier = modifier,
+  ) {
+    Surface(
+      color = PanelBg,
+      shape = if (isFullscreen) {
+        RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
+      } else {
+        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+      },
+      border = BorderStroke(0.8.dp, Color(0x336366F1)),
+      modifier = if (isFullscreen) {
+        Modifier
+          .width(320.dp)
+          .fillMaxHeight()
+      } else {
+        Modifier.fillMaxSize()
+      },
+    ) {
+      DiscoveryPanelContent(
+        currentVideoId = currentVideoId,
+        currentVideoTitle = currentVideoTitle,
+        queue = queue,
+        onPlayVideo = {
+          onPlayVideo(it)
+          onDismiss()
+        },
+        onPlayDirectLink = { url, title ->
+          onPlayDirectLink(url, title)
+          onDismiss()
+        },
+        onAddToQueue = onAddToQueue,
+        onPlayQueueItem = {
+          onPlayQueueItem(it)
+          onDismiss()
+        },
+        onRemoveQueueItem = onRemoveQueueItem,
+        onDismiss = onDismiss,
+      )
+    }
+  }
+}
+
+@Composable
+private fun DiscoveryPanelContent(
+  currentVideoId: String,
+  currentVideoTitle: String,
+  queue: List<SharedQueueItem>,
+  onPlayVideo: (YouTubeVideoItem) -> Unit,
+  onPlayDirectLink: (url: String, title: String) -> Unit,
+  onAddToQueue: (YouTubeVideoItem) -> Unit,
+  onPlayQueueItem: (SharedQueueItem) -> Unit,
+  onRemoveQueueItem: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val scope = rememberCoroutineScope()
+  val keyboardController = LocalSoftwareKeyboardController.current
+
+  // Strictly local search input state (isolated from playback UiState -> zero cursor jump)
+  var queryField by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+    mutableStateOf(TextFieldValue(""))
+  }
+  var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = For You, 1 = Up Next
+  var activeSearchQuery by rememberSaveable { mutableStateOf("") }
+
+  var autocompleteSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+  var showSuggestions by remember { mutableStateOf(false) }
+
+  var videoItems by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
+  var isLoading by remember { mutableStateOf(false) }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  var searchJob by remember { mutableStateOf<Job?>(null) }
+  var autocompleteJob by remember { mutableStateOf<Job?>(null) }
+
+  fun runSearch(rawQuery: String) {
+    val q = rawQuery.trim()
+    if (q.isEmpty()) {
+      activeSearchQuery = ""
+      showSuggestions = false
+      autocompleteSuggestions = emptyList()
+      return
+    }
+    searchJob?.cancel()
+    autocompleteJob?.cancel()
+    showSuggestions = false
+    activeTab = 0
+    activeSearchQuery = q
+    isLoading = true
+    errorText = null
+    searchJob = scope.launch {
+      val result = YouTubeDiscoveryService.searchVideos(q)
+      isLoading = false
+      result.onSuccess { list ->
+        videoItems = list
+        if (list.isEmpty()) errorText = "No videos found for \"$q\""
+      }.onFailure {
+        errorText = "Network error. Tap Retry."
+      }
+    }
+  }
+
+  fun loadRelated() {
+    searchJob?.cancel()
+    isLoading = true
+    errorText = null
+    searchJob = scope.launch {
+      val result = YouTubeDiscoveryService.fetchRelatedVideos(
+        videoId = currentVideoId,
+        fallbackTitle = currentVideoTitle,
+      )
+      isLoading = false
+      result.onSuccess { list ->
+        videoItems = list
+        if (list.isEmpty()) errorText = "No suggestions available yet."
+      }.onFailure {
+        errorText = "Could not load suggestions. Tap Retry."
+      }
+    }
+  }
+
+  // Cancel any in-flight work when panel closes
+  DisposableEffect(Unit) {
+    onDispose {
+      searchJob?.cancel()
+      autocompleteJob?.cancel()
+    }
+  }
+
+  // Load related videos when opened or when current videoId changes (and search is empty)
+  LaunchedEffect(currentVideoId, activeSearchQuery) {
+    if (activeSearchQuery.isBlank()) {
+      loadRelated()
+    }
+  }
+
+  // Debounced (300ms) YouTube autocomplete while typing
+  LaunchedEffect(queryField.text) {
+    autocompleteJob?.cancel()
+    val trimmed = queryField.text.trim()
+    val isSmartLink = DiscoverySmartLink.detect(trimmed) != null
+    if (trimmed.length < 2 || isSmartLink || trimmed == activeSearchQuery) {
+      autocompleteSuggestions = emptyList()
+      showSuggestions = false
+      return@LaunchedEffect
+    }
+    autocompleteJob = scope.launch {
+      delay(300L)
+      val list = YouTubeDiscoveryService.fetchAutocomplete(trimmed, maxItems = 5)
+      autocompleteSuggestions = list
+      showSuggestions = list.isNotEmpty()
+    }
+  }
+
+  val smartLink = remember(queryField.text) { DiscoverySmartLink.detect(queryField.text) }
+
+  Column(modifier = Modifier.fillMaxSize()) {
+    // Compact top bar: search input + close button
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Row(
+        modifier = Modifier
+          .weight(1f)
+          .height(38.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(SubtleCard)
+          .border(0.8.dp, Color(0x3394A3B8), RoundedCornerShape(10.dp))
+          .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Search,
+          contentDescription = null,
+          tint = MutedText,
+          modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+          if (queryField.text.isEmpty()) {
+            Text(
+              text = "Search songs, movies, or paste link...",
+              color = MutedText,
+              fontSize = 12.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          BasicTextField(
+            value = queryField,
+            onValueChange = { next -> queryField = next },
+            singleLine = true,
+            textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+            cursorBrush = SolidColor(CinemaIndigo),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+              onSearch = {
+                keyboardController?.hide()
+                val link = DiscoverySmartLink.detect(queryField.text)
+                when (link) {
+                  is DetectedSmartLink.YouTubeLink -> onPlayVideo(
+                    YouTubeVideoItem(videoId = link.videoId, title = "YouTube (${link.videoId})"),
+                  )
+                  is DetectedSmartLink.DirectMediaLink -> onPlayDirectLink(link.url, link.label)
+                  null -> runSearch(queryField.text)
+                }
+              },
+            ),
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+        if (queryField.text.isNotEmpty()) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = "Clear",
+            tint = MutedText,
+            modifier = Modifier
+              .size(16.dp)
+              .clickable {
+                queryField = TextFieldValue("")
+                activeSearchQuery = ""
+                autocompleteSuggestions = emptyList()
+                showSuggestions = false
+              },
+          )
+        }
+      }
+      IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+        Icon(
+          imageVector = Icons.Rounded.Close,
+          contentDescription = "Close Discovery",
+          tint = Color.White,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
+
+    // Smart Link 1-tap card
+    if (smartLink != null) {
+      SmartLinkBanner(
+        link = smartLink,
+        onPlayNow = {
+          when (smartLink) {
+            is DetectedSmartLink.YouTubeLink -> onPlayVideo(
+              YouTubeVideoItem(videoId = smartLink.videoId, title = "YouTube (${smartLink.videoId})"),
+            )
+            is DetectedSmartLink.DirectMediaLink -> onPlayDirectLink(smartLink.url, smartLink.label)
+          }
+        },
+        onQueue = {
+          val item = when (smartLink) {
+            is DetectedSmartLink.YouTubeLink -> YouTubeVideoItem(
+              videoId = smartLink.videoId,
+              title = "YouTube (${smartLink.videoId})",
+            )
+            is DetectedSmartLink.DirectMediaLink -> YouTubeVideoItem(
+              videoId = "",
+              title = smartLink.label,
+              sourceUrl = smartLink.url,
+              isDirectUrl = true,
+            )
+          }
+          onAddToQueue(item)
+        },
+      )
+    }
+
+    // Live YouTube Autocomplete Suggestions (max 5 compact 1-line rows)
+    if (showSuggestions && autocompleteSuggestions.isNotEmpty()) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 10.dp)
+          .clip(RoundedCornerShape(8.dp))
+          .background(Color(0xFF161E30))
+          .border(0.6.dp, Color(0x2E6366F1), RoundedCornerShape(8.dp)),
+      ) {
+        autocompleteSuggestions.take(5).forEachIndexed { idx, suggestion ->
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable {
+                queryField = TextFieldValue(suggestion)
+                keyboardController?.hide()
+                runSearch(suggestion)
+              }
+              .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Search,
+              contentDescription = null,
+              tint = MutedText,
+              modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = suggestion,
+              color = Color(0xFFE2E8F0),
+              fontSize = 12.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          if (idx < autocompleteSuggestions.lastIndex) {
+            HorizontalDivider(color = RowDivider, thickness = 0.5.dp)
+          }
+        }
+      }
+      Spacer(Modifier.height(4.dp))
+    }
+
+    // Compact two-tab bar: For You | Up Next (N)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 10.dp, vertical = 2.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      CompactTabChip(
+        label = if (activeSearchQuery.isNotBlank()) "Results" else "For You",
+        selected = activeTab == 0,
+        onClick = { activeTab = 0 },
+      )
+      CompactTabChip(
+        label = "Up Next (${queue.size})",
+        selected = activeTab == 1,
+        onClick = { activeTab = 1 },
+      )
+    }
+
+    HorizontalDivider(color = RowDivider, thickness = 0.6.dp, modifier = Modifier.padding(top = 4.dp))
+
+    // Content area
+    if (activeTab == 0) {
+      when {
+        isLoading -> {
+          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = CinemaIndigo, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+          }
+        }
+        errorText != null && videoItems.isEmpty() -> {
+          Column(
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+          ) {
+            Text(text = errorText.orEmpty(), color = MutedText, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = SubtleCard,
+              border = BorderStroke(0.8.dp, HandleBorder),
+              modifier = Modifier.clickable {
+                if (activeSearchQuery.isNotBlank()) runSearch(activeSearchQuery) else loadRelated()
+              },
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+              }
+            }
+          }
+        }
+        else -> {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(vertical = 4.dp, horizontal = 6.dp),
+          ) {
+            items(videoItems, key = { it.videoId.ifBlank { it.sourceUrl } }) { item ->
+              CompactVideoRow(
+                title = item.title,
+                channel = item.channel,
+                duration = item.duration,
+                thumbnailUrl = item.thumbnailUrl,
+                onPlay = { onPlayVideo(item) },
+                onAdd = { onAddToQueue(item) },
+              )
+            }
+          }
+        }
+      }
+    } else {
+      if (queue.isEmpty()) {
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.QueueMusic,
+            contentDescription = null,
+            tint = MutedText,
+            modifier = Modifier.size(28.dp),
+          )
+          Spacer(Modifier.height(6.dp))
+          Text("Up Next is empty", color = Color(0xFFE2E8F0), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+          Text("Tap + on any video to queue it together", color = MutedText, fontSize = 11.sp)
+        }
+      } else {
+        LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(vertical = 4.dp, horizontal = 6.dp),
+        ) {
+          items(queue, key = { it.id }) { qItem ->
+            CompactQueueRow(
+              item = qItem,
+              onPlay = { onPlayQueueItem(qItem) },
+              onRemove = { onRemoveQueueItem(qItem.id) },
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CompactTabChip(
+  label: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = if (selected) Color(0x336366F1) else SubtleCard,
+    border = BorderStroke(0.7.dp, if (selected) CinemaIndigo else Color(0x2294A3B8)),
+    modifier = Modifier.clickable(onClick = onClick),
+  ) {
+    Text(
+      text = label,
+      color = if (selected) Color.White else MutedText,
+      fontSize = 11.5.sp,
+      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+      modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+    )
+  }
+}
+
+@Composable
+private fun SmartLinkBanner(
+  link: DetectedSmartLink,
+  onPlayNow: () -> Unit,
+  onQueue: () -> Unit,
+) {
+  val label = when (link) {
+    is DetectedSmartLink.YouTubeLink -> "YouTube link: ${link.videoId}"
+    is DetectedSmartLink.DirectMediaLink -> "Direct stream: ${link.label}"
+  }
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 10.dp, vertical = 4.dp)
+      .clip(RoundedCornerShape(8.dp))
+      .background(Color(0x296366F1))
+      .border(0.7.dp, HandleBorder, RoundedCornerShape(8.dp))
+      .padding(horizontal = 8.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Icon(Icons.Rounded.Link, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+    Spacer(Modifier.width(6.dp))
+    Text(
+      text = label,
+      color = Color.White,
+      fontSize = 11.5.sp,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f),
+    )
+    Text(
+      text = "Play Link",
+      color = CinemaCoral,
+      fontSize = 11.5.sp,
+      fontWeight = FontWeight.SemiBold,
+      modifier = Modifier
+        .clip(RoundedCornerShape(6.dp))
+        .clickable(onClick = onPlayNow)
+        .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+    Text(
+      text = "+ Queue",
+      color = Color(0xFFA5B4FC),
+      fontSize = 11.5.sp,
+      fontWeight = FontWeight.Medium,
+      modifier = Modifier
+        .clip(RoundedCornerShape(6.dp))
+        .clickable(onClick = onQueue)
+        .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+  }
+}
+
+@Composable
+private fun CompactVideoRow(
+  title: String,
+  channel: String,
+  duration: String,
+  thumbnailUrl: String,
+  onPlay: () -> Unit,
+  onAdd: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(62.dp)
+      .clip(RoundedCornerShape(8.dp))
+      .clickable(onClick = onPlay)
+      .padding(6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(
+      modifier = Modifier
+        .width(88.dp)
+        .height(50.dp)
+        .clip(RoundedCornerShape(6.dp))
+        .background(Color(0xFF1A2234)),
+    ) {
+      if (thumbnailUrl.isNotBlank()) {
+        AsyncImage(
+          model = thumbnailUrl,
+          contentDescription = title,
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
+      if (duration.isNotBlank()) {
+        Text(
+          text = duration,
+          color = Color.White,
+          fontSize = 9.sp,
+          fontWeight = FontWeight.Medium,
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(2.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color(0xCC000000))
+            .padding(horizontal = 3.dp, vertical = 1.dp),
+        )
+      }
+    }
+    Spacer(Modifier.width(8.dp))
+    Column(
+      modifier = Modifier.weight(1f),
+      verticalArrangement = Arrangement.Center,
+    ) {
+      Text(
+        text = title,
+        color = Color(0xFFF1F5F9),
+        fontSize = 13.sp,
+        lineHeight = 15.sp,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        fontWeight = FontWeight.Medium,
+      )
+      if (channel.isNotBlank()) {
+        Text(
+          text = channel,
+          color = MutedText,
+          fontSize = 11.sp,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+    IconButton(onClick = onPlay, modifier = Modifier.size(30.dp)) {
+      Icon(
+        imageVector = Icons.Rounded.PlayArrow,
+        contentDescription = "Play now",
+        tint = Color.White,
+        modifier = Modifier.size(19.dp),
+      )
+    }
+    IconButton(onClick = onAdd, modifier = Modifier.size(30.dp)) {
+      Icon(
+        imageVector = Icons.Rounded.Add,
+        contentDescription = "Add to Up Next",
+        tint = Color(0xFFA5B4FC),
+        modifier = Modifier.size(18.dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun CompactQueueRow(
+  item: SharedQueueItem,
+  onPlay: () -> Unit,
+  onRemove: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(62.dp)
+      .clip(RoundedCornerShape(8.dp))
+      .clickable(onClick = onPlay)
+      .padding(6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(
+      modifier = Modifier
+        .width(88.dp)
+        .height(50.dp)
+        .clip(RoundedCornerShape(6.dp))
+        .background(Color(0xFF1A2234)),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (item.thumbnailUrl.isNotBlank()) {
+        AsyncImage(
+          model = item.thumbnailUrl,
+          contentDescription = item.title,
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+      } else {
+        Icon(Icons.Rounded.Link, contentDescription = null, tint = MutedText, modifier = Modifier.size(18.dp))
+      }
+      if (item.duration.isNotBlank()) {
+        Text(
+          text = item.duration,
+          color = Color.White,
+          fontSize = 9.sp,
+          fontWeight = FontWeight.Medium,
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(2.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color(0xCC000000))
+            .padding(horizontal = 3.dp, vertical = 1.dp),
+        )
+      }
+    }
+    Spacer(Modifier.width(8.dp))
+    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+      Text(
+        text = item.title,
+        color = Color(0xFFF1F5F9),
+        fontSize = 13.sp,
+        lineHeight = 15.sp,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        fontWeight = FontWeight.Medium,
+      )
+      val meta = listOfNotNull(
+        item.channel.takeIf { it.isNotBlank() },
+        item.addedBy.takeIf { it.isNotBlank() }?.let { "by $it" },
+      ).joinToString(" • ")
+      if (meta.isNotBlank()) {
+        Text(text = meta, color = MutedText, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+    }
+    IconButton(onClick = onPlay, modifier = Modifier.size(30.dp)) {
+      Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(19.dp))
+    }
+    IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
+      Box(
+        modifier = Modifier
+          .size(22.dp)
+          .clip(CircleShape)
+          .background(Color(0x22FFFFFF)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = MutedText, modifier = Modifier.size(14.dp))
+      }
+    }
+  }
+}
