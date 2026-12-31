@@ -40,7 +40,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -49,6 +51,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -57,18 +60,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.cinema.SpoilerChatCodec
 import com.example.model.ChatMessage
+import com.example.ui.theme.GlassChatSurface
+import com.example.ui.theme.IndigoAccent
+import com.example.ui.theme.OledBorder
+import com.example.ui.theme.OledSurfaceElevated
 import com.example.ui.theme.SyncCyan
+import com.example.ui.theme.VioletAccent
 
 /**
  * Translucent cinema chat input bar.
@@ -88,7 +99,10 @@ fun CinemaTypingBar(
   onQuickReplyTap: (String) -> Unit,
   applyImePadding: Boolean = true,
   isFullscreenFloating: Boolean = false,
-  showQuickReplies: Boolean = true,
+  showQuickReplies: Boolean = false,
+  extrasTrayOpen: Boolean = false,
+  onToggleExtrasTray: (() -> Unit)? = null,
+  onInputFocused: () -> Unit = {},
   replyingTo: ChatMessage? = null,
   onCancelReply: () -> Unit = {},
   focusRequestTick: Int = 0,
@@ -98,6 +112,7 @@ fun CinemaTypingBar(
   val textColor = if (isFullscreenFloating) Color.White.toArgb() else MaterialTheme.colorScheme.onSurface.toArgb()
   val hintColor = if (isFullscreenFloating) Color.White.copy(alpha = 0.62f).toArgb() else MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
   var isDictating by remember { mutableStateOf(false) }
+  var isFocused by remember { mutableStateOf(false) }
   var editTextRef by remember { mutableStateOf<EditText?>(null) }
 
   androidx.compose.runtime.LaunchedEffect(focusRequestTick) {
@@ -106,7 +121,7 @@ fun CinemaTypingBar(
         et.requestFocus()
         val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
           as? android.view.inputmethod.InputMethodManager
-        imm?.showSoftInput(et, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        imm?.showSoftInput(et, 0)
       }
     }
   }
@@ -179,6 +194,7 @@ fun CinemaTypingBar(
   val latestSpoiler by androidx.compose.runtime.rememberUpdatedState(spoilerArmed)
   val latestOnDraftChange by androidx.compose.runtime.rememberUpdatedState(onDraftChange)
   val latestOnSend by androidx.compose.runtime.rememberUpdatedState(onSend)
+  val latestOnInputFocused by androidx.compose.runtime.rememberUpdatedState(onInputFocused)
 
   val containerModifier = if (applyImePadding) modifier.imePadding() else modifier
 
@@ -235,11 +251,12 @@ fun CinemaTypingBar(
         val replyName = if (target.isMine) "You" else target.senderName
         val snippet = if (SpoilerChatCodec.isSpoiler(target.text)) "Spoiler message" else target.text
         Surface(
-          color = if (isFullscreenFloating) Color(0xE6131924) else MaterialTheme.colorScheme.surfaceContainerHigh,
-          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+          color = if (isFullscreenFloating) GlassChatSurface else OledSurfaceElevated,
+          border = BorderStroke(0.8.dp, OledBorder),
           shape = RoundedCornerShape(14.dp),
           modifier = Modifier
             .fillMaxWidth()
+            .height(38.dp)
             .padding(horizontal = 8.dp)
             .testTag("reply_preview_bar"),
         ) {
@@ -247,34 +264,32 @@ fun CinemaTypingBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
               .fillMaxWidth()
-              .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+              .padding(start = 10.dp, end = 2.dp),
           ) {
             Box(
               modifier = Modifier
                 .width(3.dp)
-                .height(30.dp)
-                .background(SyncCyan, RoundedCornerShape(999.dp)),
+                .height(22.dp)
+                .background(IndigoAccent, RoundedCornerShape(999.dp)),
             )
             Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Replying to $replyName",
-                style = MaterialTheme.typography.labelSmall,
-                color = SyncCyan,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = snippet,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            IconButton(
-              onClick = onCancelReply,
-              modifier = Modifier.testTag("cancel_reply_button"),
+            Text(
+              text = "Replying to $replyName: $snippet",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .width(40.dp)
+                .height(38.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onCancelReply)
+                .testTag("cancel_reply_button"),
             ) {
               Icon(
                 imageVector = Icons.Rounded.Close,
@@ -288,27 +303,51 @@ fun CinemaTypingBar(
       }
     }
 
+    val capsuleBorderColor = when {
+      spoilerArmed -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+      isFocused -> IndigoAccent.copy(alpha = 0.88f)
+      isFullscreenFloating -> Color.White.copy(alpha = 0.22f)
+      else -> OledBorder
+    }
+    val sendBrush = if (spoilerArmed) {
+      Brush.linearGradient(listOf(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.error))
+    } else {
+      Brush.linearGradient(listOf(IndigoAccent, VioletAccent))
+    }
+
     Surface(
-      color = if (isFullscreenFloating) Color(0xD9090C12) else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+      color = GlassChatSurface,
       border = BorderStroke(
-        width = 1.dp,
-        color = if (spoilerArmed) {
-          MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-        } else if (isFullscreenFloating) {
-          Color.White.copy(alpha = 0.35f)
-        } else {
-          MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
-        },
+        width = if (isFocused || spoilerArmed) 1.1.dp else 0.8.dp,
+        color = capsuleBorderColor,
       ),
-      shape = RoundedCornerShape(24.dp),
+      shape = RoundedCornerShape(28.dp),
       modifier = Modifier
         .fillMaxWidth()
+        .heightIn(min = 54.dp)
         .padding(horizontal = 8.dp),
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 54.dp)
+          .padding(horizontal = 4.dp, vertical = 3.dp),
       ) {
+        if (onToggleExtrasTray != null) {
+          IconButton(
+            onClick = onToggleExtrasTray,
+            modifier = Modifier.testTag("extras_tray_toggle_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.EmojiEmotions,
+              contentDescription = "Toggle reactions and quick replies",
+              tint = if (extrasTrayOpen) SyncCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(21.dp),
+            )
+          }
+        }
+
         IconButton(
           onClick = onToggleSpoiler,
           modifier = Modifier.testTag("spoiler_toggle_button"),
@@ -317,7 +356,7 @@ fun CinemaTypingBar(
             imageVector = if (spoilerArmed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
             contentDescription = stringResource(R.string.cd_spoiler_toggle),
             tint = if (spoilerArmed) MaterialTheme.colorScheme.error else if (isFullscreenFloating) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(19.dp),
           )
         }
 
@@ -345,7 +384,7 @@ fun CinemaTypingBar(
                   val cursor = android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                     setSize(4, 38)
-                    setColor(if (isFullscreenFloating) AndroidColor.WHITE else textColor)
+                    setColor(IndigoAccent.toArgb())
                   }
                   textCursorDrawable = cursor
                 }
@@ -355,8 +394,16 @@ fun CinemaTypingBar(
               setTextColor(textColor)
               setHintTextColor(hintColor)
               setBackgroundColor(AndroidColor.TRANSPARENT)
-              setPadding(8, 12, 8, 12)
+              setPadding(6, 12, 6, 12)
               hint = if (latestSpoiler) "Spoiler message…" else "Message partner…"
+
+              setOnFocusChangeListener { _, hasFocus ->
+                isFocused = hasFocus
+                if (hasFocus) latestOnInputFocused()
+              }
+              setOnClickListener {
+                latestOnInputFocused()
+              }
 
               setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -410,31 +457,30 @@ fun CinemaTypingBar(
           Icon(
             imageVector = Icons.Rounded.Mic,
             contentDescription = stringResource(R.string.cd_dictate_message),
-            tint = if (isDictating) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.size(20.dp),
+            tint = if (isDictating) SyncCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(19.dp),
           )
         }
 
         Spacer(Modifier.width(2.dp))
-        Surface(
-          onClick = {
-            val clean = draft.trim()
-            if (clean.isNotEmpty()) onSend(clean, spoilerArmed)
-          },
-          color = if (spoilerArmed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-          shape = CircleShape,
+        Box(
+          contentAlignment = Alignment.Center,
           modifier = Modifier
             .size(48.dp)
+            .clip(CircleShape)
+            .background(brush = sendBrush, shape = CircleShape)
+            .clickable {
+              val clean = draft.trim()
+              if (clean.isNotEmpty()) onSend(clean, spoilerArmed)
+            }
             .testTag("cinema_send_button"),
         ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Rounded.Send,
-              contentDescription = stringResource(R.string.cd_send_message),
-              tint = MaterialTheme.colorScheme.onPrimary,
-              modifier = Modifier.size(20.dp),
-            )
-          }
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.Send,
+            contentDescription = stringResource(R.string.cd_send_message),
+            tint = Color.White,
+            modifier = Modifier.size(20.dp),
+          )
         }
       }
     }

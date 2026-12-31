@@ -2,41 +2,44 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Obsidian Cinema Dark Palette
-val OledObsidian = Color(0xFF090C12)
-val OledSurface = Color(0xFF0E131D)
-val OledSurfaceElevated = Color(0xFF131924)
-val OledSurfaceHigh = Color(0xFF1B2230)
-val OledBorder = Color(0x14FFFFFF) // crisp 1.dp hairline white @ 8%
+// Midnight Neo-Cinema Dark Palette
+val OledObsidian = Color(0xFF07090F)
+val OledSurface = Color(0xFF111622)
+val OledSurfaceElevated = Color(0xFF192132)
+val OledSurfaceHigh = Color(0xFF202A3F)
+val OledBorder = Color(0x14FFFFFF) // ultra-fine 0.8.dp hairline white @ 8%
 
-// Signature Accents
-val CinemaCoral = Color(0xFFFF7A59)
-val CinemaCoralDim = Color(0xFF3A1F19)
-val SyncCyan = Color(0xFF56CCF2)
-val SyncCyanDim = Color(0xFF122C3A)
-val LockGreen = Color(0xFF22C55E)
+// Modern Signature Accents
+val IndigoAccent = Color(0xFF6366F1)
+val VioletAccent = Color(0xFF8B5CF6)
+val IndigoDim = Color(0xFF1E1F45)
+val CinemaCoral = Color(0xFFFF5E5B) // Unread badges & subtle seekbar progress
+val CinemaCoralDim = Color(0xFF3A191B)
+val SyncCyan = Color(0xFF38BDF8) // Seen ✓✓ ticks & subtle info highlights
+val SyncCyanDim = Color(0xFF11293B)
+val LockGreen = Color(0xFF22C55E) // Live Connected pill
 val WarnAmber = Color(0xFFF5B942)
 val ErrorRose = Color(0xFFFB7185)
 
 // Text Hierarchy
-val InkPrimary = Color(0xFFF3F6FC)
-val InkSecondary = Color(0xFFA0ABC2)
-val InkMuted = Color(0xFF6B7691)
+val InkPrimary = Color(0xFFF4F6FC)
+val InkSecondary = Color(0xFFA2AEC6)
+val InkMuted = Color(0xFF6D7A96)
 
 // Translucent Dark Surfaces (zero GPU blur shaders for low heat/battery)
-val CinemaScrim = Color(0xA6090C12)
-val GlassChatSurface = Color(0xD90E131D)
-val GlassPillSurface = Color(0xD9131924)
+val CinemaScrim = Color(0xA607090F)
+val GlassChatSurface = Color(0xE00C111C)
+val GlassPillSurface = Color(0xE0111622)
 
 // V3 Cinema Mood Theme Palettes
-// 1. Obsidian Cinema (Default)
-val GoldBg = Color(0xFF090C12)
-val GoldSurface = Color(0xFF131924)
-val GoldSurfaceElevated = Color(0xFF1B2230)
-val GoldPrimary = Color(0xFFFF7A59)
-val GoldPrimaryDim = Color(0xFF3A1F19)
-val GoldSecondary = Color(0xFF56CCF2)
-val GoldSecondaryDim = Color(0xFF122C3A)
+// 1. Midnight Neo (Default)
+val GoldBg = Color(0xFF07090F)
+val GoldSurface = Color(0xFF111622)
+val GoldSurfaceElevated = Color(0xFF192132)
+val GoldPrimary = Color(0xFF6366F1)
+val GoldPrimaryDim = Color(0xFF1E1F45)
+val GoldSecondary = Color(0xFF38BDF8)
+val GoldSecondaryDim = Color(0xFF11293B)
 
 // 2. Crimson IMAX
 val CrimsonBg = Color(0xFF060507)

@@ -13,7 +13,7 @@ enum class CinemaMoodTheme(
   val subtitle: String,
   val swatchColor: Color,
 ) {
-  OBSIDIAN_GOLD("Obsidian Gold", "Classic OLED", GoldPrimary),
+  OBSIDIAN_GOLD("Midnight Neo", "OLED Indigo", GoldPrimary),
   CRIMSON_IMAX("Crimson IMAX", "Theater Red", CrimsonPrimary),
   MIDNIGHT_NEON("Midnight Neon", "Cyber Cyan", NeonPrimary),
   COZY_AMBER("Cozy Amber", "Late Night", AmberPrimary),
@@ -66,9 +66,12 @@ private val ObsidianGoldScheme = buildMoodScheme(
   primaryDim = GoldPrimaryDim,
   secondary = GoldSecondary,
   secondaryDim = GoldSecondaryDim,
-  high = Color(0xFF1B2230),
-  highest = Color(0xFF232C3D),
+  high = Color(0xFF192132),
+  highest = Color(0xFF202A3F),
   border = Color(0x14FFFFFF),
+).copy(
+  onPrimary = Color.White,
+  onPrimaryContainer = Color(0xFFC7D2FE),
 )
 
 private val CrimsonImaxScheme = buildMoodScheme(
