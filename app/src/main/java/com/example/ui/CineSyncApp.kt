@@ -112,7 +112,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val latestToast by viewModel.latestToast.collectAsStateWithLifecycle()
   val reactions by viewModel.reactions.collectAsStateWithLifecycle()
   val updaterState by viewModel.updaterState.collectAsStateWithLifecycle()
-  val ytPosMs by viewModel.ytPositionMs.collectAsStateWithLifecycle()
   val ytDurMs by viewModel.ytDurationMs.collectAsStateWithLifecycle()
   val ytShowTapToResume by viewModel.ytShowTapToResume.collectAsStateWithLifecycle()
 
@@ -369,7 +368,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         latestToastMessage = latestToast,
         showChatDrawer = dialogs.showChatDrawer,
         reactions = reactions,
-        ytPositionMs = ytPosMs,
+        ytPositionMsFlow = viewModel.ytPositionMs,
         ytDurationMs = ytDurMs,
         onBackClick = {
           if (session.isSolo) viewModel.leaveRoom() else viewModel.promptLeaveConfirm()

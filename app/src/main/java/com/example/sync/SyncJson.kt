@@ -33,6 +33,7 @@ object SyncJson {
     appendLong("cd", event.countdownStartAtMs)
     appendField("nt", event.note)
     appendLong("sq", event.seq)
+    if (event.executeAtMs > 0L) appendLong("ex", event.executeAtMs)
     append('}')
   }
 
@@ -65,6 +66,7 @@ object SyncJson {
       countdownStartAtMs = map.long("cd"),
       note = map.string("nt"),
       seq = map.long("sq"),
+      executeAtMs = map.long("ex"),
     )
   }
 

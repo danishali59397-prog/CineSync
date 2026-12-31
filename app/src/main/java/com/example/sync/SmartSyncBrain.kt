@@ -11,17 +11,19 @@ import kotlin.math.abs
 
 /**
  * Self-healing Smart Sync Brain (pure-JVM testable):
- * - Rolling RTT calibration from SYNC_PING / SYNC_PONG every 15s.
- * - Automatic position compensation: compensatedPos = positionMs + (rttMs / 2).
+ * - Rolling RTT calibration using a trimmed mean / median of the last 5 SYNC_PING / SYNC_PONG samples
+ *   so single 4G/5G jitter spikes never skew sync timing.
+ * - Synchronized start timestamp lead time capped to [200ms, 900ms]:
+ *     executeLeadMs = max(200, min(900, rollingRttMs / 2 + 150))
  * - Zero-stutter micro-drift smoothing:
  *     * ExoPlayer:
- *         - |drift| < 200ms       -> Hold steady (1.00x)
- *         - 200ms .. 1800ms       -> Gentle pitch-preserving speed nudge (1.05x / 0.95x)
- *                                    until |drift| < 150ms hysteresis release
- *         - |drift| > 1800ms      -> Single clean seek + "Synced ⚡" pill
+ *         - |drift| < 180ms       -> Hold steady (1.00x)
+ *         - 180ms .. 1100ms       -> Gentle pitch-preserving speed nudge (1.04x / 0.96x)
+ *                                    until |drift| < 100ms hysteresis release
+ *         - |drift| > 1100ms      -> Single clean seek + "Synced ⚡" pill
  *     * YouTube IFrame:
  *         - NEVER uses setPlaybackRate nudging.
- *         - Only hard-seeks when |drift| > 3500ms AND >= 8000ms have elapsed since the last seek/scrub/join.
+ *         - Only hard-seeks when |drift| > 1100ms AND >= 7000ms have elapsed since the last seek/scrub/join.
  * - Duration mismatch detector (> 8s triggers Sync Offset Slider).
  * - Exponential network-switch reconnect backoff (1s -> 2s -> 4s -> 8s).
  */
@@ -52,12 +54,21 @@ class SmartSyncBrain {
     lastYouTubeSeekAtMs = nowMs
   }
 
+  /**
+   * Records an RTT sample and computes a trimmed mean / median across the last 5 samples.
+   * For >= 3 samples, drops the single lowest and single highest outlier to resist 4G/5G spikes.
+   */
   fun recordRttSample(rttMs: Long): Long {
     val clamped = rttMs.coerceIn(0L, 10_000L)
     if (rttWindow.size >= MAX_RTT_SAMPLES) rttWindow.removeFirst()
     rttWindow.addLast(clamped)
     val sorted = rttWindow.sorted()
-    rollingRttMs = sorted[sorted.size / 2]
+    rollingRttMs = if (sorted.size >= 3) {
+      val trimmed = sorted.subList(1, sorted.size - 1)
+      trimmed.sum() / trimmed.size
+    } else {
+      sorted[sorted.size / 2]
+    }
     return rollingRttMs
   }
 
@@ -67,17 +78,31 @@ class SmartSyncBrain {
     return (positionMs + (rttMs.coerceAtLeast(0L) / 2L)).coerceAtLeast(0L)
   }
 
+  /** Capped synchronized start lead time for mobile data resilience: [200ms .. 900ms]. */
+  fun computeExecuteLeadMs(rttMs: Long = rollingRttMs): Long =
+    Companion.computeExecuteLeadMs(rttMs)
+
+  /** Synchronized start timestamp in the shared room clock domain. */
+  fun computeExecuteAtMs(nowSyncedMs: Long, rttMs: Long = rollingRttMs): Long =
+    nowSyncedMs + Companion.computeExecuteLeadMs(rttMs)
+
   fun evaluateDrift(
     expectedPosMs: Long,
     localPosMs: Long,
     isYouTube: Boolean,
     nowMs: Long = 0L,
+    isPlaying: Boolean = true,
+    isBuffering: Boolean = false,
+    isSeeking: Boolean = false,
   ): Decision {
+    if (!isPlaying || isBuffering || isSeeking) {
+      return Decision.Hold
+    }
     val drift = expectedPosMs - localPosMs
     val absDrift = abs(drift)
 
     if (isYouTube) {
-      // Strictly never speed-nudge YouTube IFrame; calm seek with 3500ms threshold + 8000ms cooldown.
+      // Strictly never speed-nudge YouTube IFrame; seek at > 1100ms with >= 7000ms cooldown.
       isNudgingSpeed = false
       val cooldownOk = nowMs <= 0L || lastYouTubeSeekAtMs <= 0L || (nowMs - lastYouTubeSeekAtMs) >= YT_SEEK_COOLDOWN_MS
       return if (absDrift > YT_HARD_SEEK_MS && cooldownOk) {
@@ -122,17 +147,28 @@ class SmartSyncBrain {
   }
 
   companion object {
-    const val SYNC_PING_INTERVAL_MS = 15_000L
-    const val EXO_DEADZONE_MS = 200L
-    const val EXO_SPEED_RELEASE_MS = 150L
-    const val EXO_HARD_SEEK_MS = 1_800L
-    const val YT_HARD_SEEK_MS = 3_500L
-    const val YT_SEEK_COOLDOWN_MS = 8_000L
-    const val SPEED_CATCH_UP = 1.05f
-    const val SPEED_SLOW_DOWN = 0.95f
+    const val SYNC_PING_INTERVAL_MS = 12_000L
+    const val MIN_EXECUTE_LEAD_MS = 200L
+    const val MAX_EXECUTE_LEAD_MS = 900L
+    const val EXECUTE_LEAD_PADDING_MS = 150L
+    const val EXO_DEADZONE_MS = 180L
+    const val EXO_SPEED_RELEASE_MS = 100L
+    const val EXO_HARD_SEEK_MS = 1_100L
+    const val YT_HARD_SEEK_MS = 1_100L
+    const val YT_SEEK_COOLDOWN_MS = 7_000L
+    const val SPEED_CATCH_UP = 1.04f
+    const val SPEED_SLOW_DOWN = 0.96f
     const val SPEED_NORMAL = 1.00f
     const val DURATION_MISMATCH_SLIDER_THRESHOLD_MS = 8_000L
-    private const val MAX_RTT_SAMPLES = 7
+    const val MAX_RTT_SAMPLES = 5
+
+    /** Computes max(200, min(900, rttMs / 2 + 150)) so mobile data lag spikes never freeze start. */
+    fun computeExecuteLeadMs(rttMs: Long): Long =
+      (rttMs.coerceAtLeast(0L) / 2L + EXECUTE_LEAD_PADDING_MS)
+        .coerceIn(MIN_EXECUTE_LEAD_MS, MAX_EXECUTE_LEAD_MS)
+
+    fun computeExecuteAtMs(nowSyncedMs: Long, rttMs: Long): Long =
+      nowSyncedMs + computeExecuteLeadMs(rttMs)
 
     fun shouldShowMismatchSlider(localDurationMs: Long, partnerDurationMs: Long): Boolean {
       if (localDurationMs <= 0L || partnerDurationMs <= 0L) return false

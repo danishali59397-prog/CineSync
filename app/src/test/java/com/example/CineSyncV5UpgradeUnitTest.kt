@@ -163,46 +163,46 @@ class CineSyncV5UpgradeUnitTest {
     assertEquals(10_070L, brain.compensatePosition(10_000L, isPlaying = true))
     assertEquals(10_000L, brain.compensatePosition(10_000L, isPlaying = false))
 
-    // ExoPlayer < 200ms -> Hold
+    // ExoPlayer < 180ms -> Hold
     assertEquals(
       SmartSyncBrain.Decision.Hold,
       brain.evaluateDrift(expectedPosMs = 5_100L, localPosMs = 5_000L, isYouTube = false),
     )
 
-    // ExoPlayer 200..1800ms -> catch-up / slow-down speed nudge
+    // ExoPlayer 180..1100ms -> catch-up / slow-down speed nudge
     val catchUp = brain.evaluateDrift(expectedPosMs = 5_500L, localPosMs = 5_000L, isYouTube = false)
     assertTrue(catchUp is SmartSyncBrain.Decision.SpeedNudge)
-    assertEquals(1.05f, (catchUp as SmartSyncBrain.Decision.SpeedNudge).speed, 0.001f)
+    assertEquals(1.04f, (catchUp as SmartSyncBrain.Decision.SpeedNudge).speed, 0.001f)
 
-    // Hysteresis keeps nudging at 160ms, releases below 150ms
-    val stillNudging = brain.evaluateDrift(expectedPosMs = 5_160L, localPosMs = 5_000L, isYouTube = false)
-    assertEquals(1.05f, (stillNudging as SmartSyncBrain.Decision.SpeedNudge).speed, 0.001f)
-    val released = brain.evaluateDrift(expectedPosMs = 5_120L, localPosMs = 5_000L, isYouTube = false)
+    // Hysteresis keeps nudging at 120ms, releases below 100ms
+    val stillNudging = brain.evaluateDrift(expectedPosMs = 5_120L, localPosMs = 5_000L, isYouTube = false)
+    assertEquals(1.04f, (stillNudging as SmartSyncBrain.Decision.SpeedNudge).speed, 0.001f)
+    val released = brain.evaluateDrift(expectedPosMs = 5_090L, localPosMs = 5_000L, isYouTube = false)
     assertEquals(1.00f, (released as SmartSyncBrain.Decision.SpeedNudge).speed, 0.001f)
 
     val slowDown = brain.evaluateDrift(expectedPosMs = 4_500L, localPosMs = 5_000L, isYouTube = false)
-    assertEquals(0.95f, (slowDown as SmartSyncBrain.Decision.SpeedNudge).speed, 0.001f)
+    assertEquals(0.96f, (slowDown as SmartSyncBrain.Decision.SpeedNudge).speed, 0.001f)
 
-    // ExoPlayer > 1800ms -> single hard seek
+    // ExoPlayer > 1100ms -> single hard seek
     val exoSeek = brain.evaluateDrift(expectedPosMs = 7_000L, localPosMs = 5_000L, isYouTube = false)
     assertTrue(exoSeek is SmartSyncBrain.Decision.HardSeek)
     assertEquals(7_000L, (exoSeek as SmartSyncBrain.Decision.HardSeek).targetPosMs)
 
-    // YouTube only seeks > 3500ms with >= 8000ms cooldown (NEVER speed-nudges)
+    // YouTube only seeks > 1100ms with >= 7000ms cooldown (NEVER speed-nudges)
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 8_400L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L),
+      brain.evaluateDrift(expectedPosMs = 6_100L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 8_600L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 6_101L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L) is SmartSyncBrain.Decision.HardSeek,
     )
     brain.markYouTubeSeek(10_000L)
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 17_999L),
+      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 16_999L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 18_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 17_000L) is SmartSyncBrain.Decision.HardSeek,
     )
 
     // Duration mismatch slider (> 8000ms)

@@ -35,16 +35,17 @@ object CineSyncExoFactory {
     slowNetAntiBuffer: Boolean = false,
     useLanDataSource: Boolean = false,
   ): ExoPlayer {
-    val playbackMs = if (slowNetAntiBuffer) 4_500 else 1_500
-    val rebufferMs = if (slowNetAntiBuffer) 7_000 else 3_000
-    val minBufferMs = if (slowNetAntiBuffer) 15_000 else 10_000
+    val playbackMs = if (slowNetAntiBuffer) 4_000 else 1_200
+    val rebufferMs = if (slowNetAntiBuffer) 6_500 else 2_500
+    val minBufferMs = if (slowNetAntiBuffer) 16_000 else 12_000
 
     val loadControl = DefaultLoadControl.Builder()
       .setTargetBufferBytes(MAX_BUFFER_BYTES)
       .setPrioritizeTimeOverSizeThresholds(false)
+      .setBackBuffer(5_000, /* retainBackBufferFromKeyframe = */ false)
       .setBufferDurationsMs(
         /* minBufferMs = */ minBufferMs,
-        /* maxBufferMs = */ 25_000,
+        /* maxBufferMs = */ 28_000,
         /* bufferForPlaybackMs = */ playbackMs,
         /* bufferForPlaybackAfterRebufferMs = */ rebufferMs,
       )

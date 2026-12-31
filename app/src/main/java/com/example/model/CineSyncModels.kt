@@ -119,6 +119,7 @@ data class SyncEvent(
   val countdownStartAtMs: Long = 0L,
   val note: String = "",
   val seq: Long = 0L,
+  val executeAtMs: Long = 0L,
 )
 
 @Immutable

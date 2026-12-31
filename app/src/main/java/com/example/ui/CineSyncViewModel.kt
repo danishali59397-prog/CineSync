@@ -400,6 +400,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private var recordTimerJob: Job? = null
   private var toastJob: Job? = null
   private var calibrationJob: Job? = null
+  private var scheduledPlayJob: Job? = null
   private var suppressLocalBroadcast = false
   private var lastHostPosMs = 0L
   private var lastHostSentAtMs = 0L
@@ -1512,6 +1513,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     networkReconnectJob?.cancel()
     statusPillAutoClearJob?.cancel()
     ytStuckRecoverJob?.cancel()
+    scheduledPlayJob?.cancel()
     pingSendTimes.clear()
     syncPingSentTimes.clear()
     networkSwitchMonitor?.stop()
@@ -1605,27 +1607,43 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     runClockCalibrationBurst()
     val s = _activeSession.value ?: return
     if (s.isSolo) return
+    val now = System.currentTimeMillis()
     if (s.isHost) {
+      val pos = currentPlaybackPositionMs()
+      val playing = _isPlaying.value
+      val executeAt = if (playing) {
+        smartSyncBrain.computeExecuteAtMs(syncController.syncedNow(now))
+      } else {
+        0L
+      }
       emitEvent(
         SyncEventType.SEEK,
-        positionMs = currentPlaybackPositionMs(),
-        isPlaying = _isPlaying.value,
+        positionMs = pos,
+        isPlaying = playing,
         seq = presenceTracker.nextSeq(),
+        executeAtMs = executeAt,
       )
       showTransientStatusPill("Synced ⚡")
-    } else if (lastHostSentAtMs > 0L) {
-      val expected = syncController.expectedLocalPosition(
-        hostPosMs = lastHostPosMs,
-        hostSentAtMs = lastHostSentAtMs,
-        hostIsPlaying = lastHostPlaying,
-        localNowMs = System.currentTimeMillis(),
-      )
-      presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, System.currentTimeMillis())
-      applyLocalSeek(expected, emitToPartner = false)
-      if (s.watchMode != WatchMode.YOUTUBE) {
-        applyPlaybackSpeed(PlaybackSyncController.NORMAL_SPEED)
+    } else {
+      // Pull live Host state immediately AND align to RTT/2-compensated cached Host timeline right away
+      emitEvent(SyncEventType.JOIN_HELLO, note = "need_state")
+      if (lastHostSentAtMs > 0L) {
+        val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
+        val compensatedHostPos = smartSyncBrain.compensatePosition(lastHostPosMs, rtt, lastHostPlaying)
+        val expected = syncController.expectedLocalPosition(
+          hostPosMs = compensatedHostPos,
+          hostSentAtMs = lastHostSentAtMs,
+          hostIsPlaying = lastHostPlaying,
+          localNowMs = now,
+        )
+        presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
+        applyLocalSeek(expected, emitToPartner = false)
+        if (s.watchMode != WatchMode.YOUTUBE) {
+          applyPlaybackSpeed(PlaybackSyncController.NORMAL_SPEED)
+        }
+        _isInSyncPulse.value = true
+        showTransientStatusPill("Synced ⚡")
       }
-      showTransientStatusPill("Synced ⚡")
     }
   }
 
@@ -2159,9 +2177,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  private fun applyLocalPlay(emitToPartner: Boolean, posMs: Long = currentPlaybackPositionMs()) {
+  private fun executePlayNow() {
     val s = _activeSession.value ?: return
-    suppressLocalBroadcast = !emitToPartner
     _partnerStatusPill.value = ""
     _ytShowTapToResume.value = false
     if (s.watchMode == WatchMode.YOUTUBE) {
@@ -2174,19 +2191,62 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       exoPlayer?.play()
     }
     _isPlaying.value = true
+  }
+
+  private fun applyLocalPlay(
+    emitToPartner: Boolean,
+    posMs: Long = currentPlaybackPositionMs(),
+    remoteExecuteAtMs: Long = 0L,
+  ) {
+    val s = _activeSession.value ?: return
+    scheduledPlayJob?.cancel()
+    val now = System.currentTimeMillis()
+    val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
+
     if (emitToPartner && !s.isSolo) {
+      val leadMs = smartSyncBrain.computeExecuteLeadMs(rtt)
+      val executeAt = smartSyncBrain.computeExecuteAtMs(syncController.syncedNow(now), rtt)
+      presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
       emitEvent(
         SyncEventType.PLAY,
+        sentAtMs = executeAt,
         positionMs = posMs,
         isPlaying = true,
         seq = presenceTracker.nextSeq(),
+        executeAtMs = executeAt,
       )
+      // Wait the exact same lead time so Host & Partner trigger play on the same beat
+      scheduledPlayJob = viewModelScope.launch {
+        delay(leadMs)
+        suppressLocalBroadcast = false
+        executePlayNow()
+      }
+      _isPlaying.value = true
+      return
     }
-    suppressLocalBroadcast = false
+
+    suppressLocalBroadcast = !emitToPartner
+    val waitMs = if (remoteExecuteAtMs > 0L) {
+      (remoteExecuteAtMs - syncController.syncedNow(now)).coerceIn(0L, SmartSyncBrain.MAX_EXECUTE_LEAD_MS)
+    } else {
+      0L
+    }
+    if (waitMs > 15L) {
+      _isPlaying.value = true
+      scheduledPlayJob = viewModelScope.launch {
+        delay(waitMs)
+        executePlayNow()
+        suppressLocalBroadcast = false
+      }
+    } else {
+      executePlayNow()
+      suppressLocalBroadcast = false
+    }
   }
 
   private fun applyLocalPause(emitToPartner: Boolean, posMs: Long = currentPlaybackPositionMs()) {
     val s = _activeSession.value ?: return
+    scheduledPlayJob?.cancel()
     suppressLocalBroadcast = !emitToPartner
     cancelYouTubeStuckRecovery()
     if (s.watchMode == WatchMode.YOUTUBE) {
@@ -2210,12 +2270,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   private fun applyLocalSeek(targetMs: Long, emitToPartner: Boolean) {
     val s = _activeSession.value ?: return
+    scheduledPlayJob?.cancel()
     val safeTarget = targetMs.coerceAtLeast(0L)
     val now = System.currentTimeMillis()
+    val playing = _isPlaying.value
     suppressLocalBroadcast = !emitToPartner
     if (s.watchMode == WatchMode.YOUTUBE) {
       smartSyncBrain.markYouTubeSeek(now)
-      ytHandle.seekTo(safeTarget, shouldPlay = _isPlaying.value, durationMs = _ytDurationMs.value)
+      ytHandle.seekTo(safeTarget, shouldPlay = playing, durationMs = _ytDurationMs.value)
       _ytPositionMs.value = safeTarget
     } else if (s.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
       webrtcHandle.seekTo(safeTarget)
@@ -2224,11 +2286,15 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       exoPlayer?.seekTo(safeTarget)
     }
     if (emitToPartner && !s.isSolo) {
+      val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
+      val executeAt = if (playing) smartSyncBrain.computeExecuteAtMs(syncController.syncedNow(now), rtt) else 0L
       emitEvent(
         SyncEventType.SEEK,
+        sentAtMs = if (executeAt > 0L) executeAt else now,
         positionMs = safeTarget,
-        isPlaying = _isPlaying.value,
+        isPlaying = playing,
         seq = presenceTracker.nextSeq(),
+        executeAtMs = executeAt,
       )
     }
     suppressLocalBroadcast = false
@@ -2238,7 +2304,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     val s = _activeSession.value ?: return
     // Strictly never call setPlaybackRate nudging on YouTube IFrame!
     if (s.watchMode == WatchMode.YOUTUBE) return
-    exoPlayer?.playbackParameters = PlaybackParameters(speed)
+    exoPlayer?.playbackParameters = PlaybackParameters(speed, /* pitch = */ 1.0f)
     _syncMetrics.update { it.copy(appliedSpeed = speed) }
   }
 
@@ -2309,14 +2375,15 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private fun startSyncPingLoop() {
     syncPingJob?.cancel()
     syncPingJob = viewModelScope.launch {
+      delay(1_200L)
       while (isActive) {
-        delay(SmartSyncBrain.SYNC_PING_INTERVAL_MS)
         val s = _activeSession.value ?: break
         if (s.isSolo) break
         val seq = ++syncPingSeq
         val t0 = System.currentTimeMillis()
         recordPingSent(syncPingSentTimes, seq, t0)
         emitEvent(SyncEventType.SYNC_PING, pingSeq = seq, pingOrigMs = t0)
+        delay(SmartSyncBrain.SYNC_PING_INTERVAL_MS)
       }
     }
   }
@@ -2506,7 +2573,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           }
         } else if (lastHostSentAtMs > 0L && _isPlaying.value && lastHostPlaying) {
           val nowMs = System.currentTimeMillis()
-          val compensatedHostPos = smartSyncBrain.compensatePosition(lastHostPosMs, smartSyncBrain.rollingRttMs, true)
+          val suppressed = presenceTracker.isLocalEventSuppressed(nowMs)
+          val buffering = _isBuffering.value
+          val seeking = scheduledPlayJob?.isActive == true
+          val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
+          val compensatedHostPos = smartSyncBrain.compensatePosition(lastHostPosMs, rtt, true)
           val expected = syncController.expectedLocalPosition(
             hostPosMs = compensatedHostPos,
             hostSentAtMs = lastHostSentAtMs,
@@ -2516,7 +2587,21 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           val drift = expected - pos
           val isYt = s.watchMode == WatchMode.YOUTUBE
           _isInSyncPulse.value = smartSyncBrain.isInSync(drift, isYt)
-          when (val decision = smartSyncBrain.evaluateDrift(expected, pos, isYouTube = isYt, nowMs = nowMs)) {
+          if (suppressed) {
+            _syncMetrics.update { it.copy(lastDriftMs = drift) }
+            continue
+          }
+          when (
+            val decision = smartSyncBrain.evaluateDrift(
+              expectedPosMs = expected,
+              localPosMs = pos,
+              isYouTube = isYt,
+              nowMs = nowMs,
+              isPlaying = _isPlaying.value,
+              isBuffering = buffering,
+              isSeeking = seeking,
+            )
+          ) {
             SmartSyncBrain.Decision.Hold -> {
               _syncMetrics.update { it.copy(lastDriftMs = drift) }
             }
@@ -2704,25 +2789,30 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       SyncEventType.PLAY -> {
         if (!presenceTracker.acceptRemotePlaybackCommand(event.senderId, event.seq)) return
         presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
+        val anchorMs = if (event.executeAtMs > 0L) event.executeAtMs else event.sentAtMs
         lastHostPosMs = event.positionMs
-        lastHostSentAtMs = event.sentAtMs
+        lastHostSentAtMs = anchorMs
         lastHostPlaying = true
-        val expected = syncController.expectedLocalPosition(
-          event.positionMs,
-          event.sentAtMs,
-          true,
-          now,
-        )
+        val expected = if (event.executeAtMs > 0L && syncController.syncedNow(now) < event.executeAtMs) {
+          (event.positionMs + syncController.userSceneOffsetMs).coerceAtLeast(0L)
+        } else {
+          syncController.expectedLocalPosition(
+            event.positionMs,
+            anchorMs,
+            true,
+            now,
+          )
+        }
         val drift = abs(expected - currentPlaybackPositionMs())
         val hardThreshold = if (session.watchMode == WatchMode.YOUTUBE) {
           SmartSyncBrain.YT_HARD_SEEK_MS
         } else {
-          PlaybackSyncController.HARD_SEEK_THRESHOLD_MS
+          SmartSyncBrain.EXO_HARD_SEEK_MS
         }
         if (drift > hardThreshold) {
           applyLocalSeek(expected, emitToPartner = false)
         }
-        applyLocalPlay(emitToPartner = false)
+        applyLocalPlay(emitToPartner = false, posMs = expected, remoteExecuteAtMs = event.executeAtMs)
       }
       SyncEventType.PAUSE -> {
         if (!presenceTracker.acceptRemotePlaybackCommand(event.senderId, event.seq)) return
@@ -2736,9 +2826,16 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       SyncEventType.SEEK, SyncEventType.SKIP_INTRO -> {
         if (!presenceTracker.acceptRemotePlaybackCommand(event.senderId, event.seq)) return
         presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
+        val anchorMs = if (event.executeAtMs > 0L) event.executeAtMs else event.sentAtMs
         lastHostPosMs = event.positionMs
-        lastHostSentAtMs = event.sentAtMs
-        val target = (event.positionMs + syncController.userSceneOffsetMs).coerceAtLeast(0L)
+        lastHostSentAtMs = anchorMs
+        val target = if (event.isPlaying && event.executeAtMs <= 0L) {
+          val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
+          val comp = smartSyncBrain.compensatePosition(event.positionMs, rtt, true)
+          (comp + syncController.userSceneOffsetMs).coerceAtLeast(0L)
+        } else {
+          (event.positionMs + syncController.userSceneOffsetMs).coerceAtLeast(0L)
+        }
         applyLocalSeek(target, emitToPartner = false)
         showTransientStatusPill(
           if (event.type == SyncEventType.SKIP_INTRO) {
@@ -3035,6 +3132,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     countdownStartAtMs: Long = 0L,
     note: String = "",
     seq: Long = 0L,
+    executeAtMs: Long = 0L,
   ) {
     val s = _activeSession.value ?: return
     if (s.isSolo) return
@@ -3060,6 +3158,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         countdownStartAtMs = countdownStartAtMs,
         note = note,
         seq = seq,
+        executeAtMs = executeAtMs,
       ),
     )
   }

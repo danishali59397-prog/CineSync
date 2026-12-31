@@ -1,11 +1,15 @@
 package com.example
 
+import com.example.model.SyncEvent
+import com.example.model.SyncEventType
 import com.example.player.YouTubeSeekMath
 import com.example.sync.PartnerPresenceTracker
 import com.example.sync.RoomPresenceStatus
 import com.example.sync.SmartSyncBrain
+import com.example.sync.SyncJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,23 +53,23 @@ class CineSyncDeepAuditUnitTest {
       )
     }
 
-    // Exact boundary: 3500ms holds, 3501ms seeks
+    // Exact boundary: 1100ms holds, 1101ms seeks
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 23_500L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
+      brain.evaluateDrift(expectedPosMs = 21_100L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 23_501L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 21_101L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L) is SmartSyncBrain.Decision.HardSeek,
     )
 
-    // Cooldown of 8000ms blocks rapid back-to-back seeks
+    // Cooldown of 7000ms blocks rapid back-to-back seeks
     brain.markYouTubeSeek(100_000L)
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 107_999L),
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 106_999L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 108_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 107_000L) is SmartSyncBrain.Decision.HardSeek,
     )
 
     // Reset clears seek cooldown
@@ -73,6 +77,59 @@ class CineSyncDeepAuditUnitTest {
     assertTrue(
       brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 101_000L) is SmartSyncBrain.Decision.HardSeek,
     )
+  }
+
+  @Test
+  fun smartSyncBrain_trimmedMeanRttExecuteLeadAndPlaybackGuards() {
+    val brain = SmartSyncBrain()
+    // 5-sample window drops lowest (80) and highest (900) outlier spike -> mean(90, 95, 100) = 95ms
+    listOf(80L, 90L, 95L, 100L, 900L).forEach { brain.recordRttSample(it) }
+    assertEquals(95L, brain.rollingRttMs)
+
+    // Capped executeAtMs lead time: max(200, min(900, rttMs / 2 + 150))
+    assertEquals(200L, SmartSyncBrain.computeExecuteLeadMs(0L))
+    assertEquals(200L, SmartSyncBrain.computeExecuteLeadMs(100L))
+    assertEquals(300L, SmartSyncBrain.computeExecuteLeadMs(300L))
+    assertEquals(900L, SmartSyncBrain.computeExecuteLeadMs(2_000L))
+    assertEquals(10_300L, SmartSyncBrain.computeExecuteAtMs(nowSyncedMs = 10_000L, rttMs = 300L))
+
+    // Guard against drift correction when paused, buffering, or actively seeking
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 25_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 50_000L, isPlaying = false),
+    )
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 25_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 50_000L, isBuffering = true),
+    )
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 25_000L, localPosMs = 20_000L, isYouTube = false, isSeeking = true),
+    )
+  }
+
+  @Test
+  fun syncJson_roundTripsExecuteAtMsAndDefaultsMissingField() {
+    val event = SyncEvent(
+      type = SyncEventType.PLAY,
+      senderId = "host_1",
+      senderName = "Host",
+      isHost = true,
+      sentAtMs = 100_000L,
+      positionMs = 42_000L,
+      isPlaying = true,
+      executeAtMs = 100_320L,
+    )
+    val encoded = SyncJson.encodeEvent(event)
+    assertTrue(encoded.contains("\"ex\":100320"))
+    val decoded = SyncJson.decodeEvent(encoded)
+    assertNotNull(decoded)
+    assertEquals(100_320L, decoded?.executeAtMs)
+
+    val noAnchor = SyncJson.encodeEvent(event.copy(executeAtMs = 0L))
+    assertFalse(noAnchor.contains("\"ex\":"))
+    val decodedNoAnchor = SyncJson.decodeEvent(noAnchor)
+    assertEquals(0L, decodedNoAnchor?.executeAtMs)
   }
 
   @Test

@@ -10,6 +10,7 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -175,7 +176,9 @@ import com.example.ui.components.SyncComboBurstOverlay
 import com.example.ui.components.SyncPulseBadge
 import com.example.ui.components.YouTubeBlockedCard
 import com.example.ui.theme.WarnAmber
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun PlayerRoomScreen(
@@ -210,7 +213,8 @@ fun PlayerRoomScreen(
   latestToastMessage: ChatMessage?,
   showChatDrawer: Boolean,
   reactions: List<ReactionParticle>,
-  ytPositionMs: Long,
+  ytPositionMs: Long = 0L,
+  ytPositionMsFlow: StateFlow<Long>? = null,
   ytDurationMs: Long,
   onBackClick: () -> Unit,
   onPlayPauseClick: () -> Unit,
@@ -689,17 +693,20 @@ fun PlayerRoomScreen(
                 ),
             )
 
-            // Scrim: strictly transparent when HUD hidden, max 0.30f alpha when visible
+            // Scrim: strictly transparent when HUD hidden, max 0.30f alpha when visible (smooth 250ms fade)
+            val scrimColor by animateColorAsState(
+              targetValue = if (hudVisible && !isLocked && session.mediaRef.isNotBlank()) {
+                ComposeColor.Black.copy(alpha = 0.28f)
+              } else {
+                ComposeColor.Transparent
+              },
+              animationSpec = tween(durationMillis = 250),
+              label = "hudScrimFade",
+            )
             Box(
               modifier = Modifier
                 .fillMaxSize()
-                .background(
-                  if (hudVisible && !isLocked && session.mediaRef.isNotBlank()) {
-                    ComposeColor.Black.copy(alpha = 0.28f)
-                  } else {
-                    ComposeColor.Transparent
-                  },
-                ),
+                .background(scrimColor),
             )
 
             if (isBuffering && session.mediaRef.isNotBlank()) {
@@ -767,8 +774,8 @@ fun PlayerRoomScreen(
             val toastText = if (session.isSolo) "" else incomingVoiceLabel.ifBlank { partnerStatusPill }
             androidx.compose.animation.AnimatedVisibility(
               visible = toastText.isNotBlank(),
-              enter = fadeIn(tween(180)),
-              exit = fadeOut(tween(240)),
+              enter = fadeIn(tween(250)),
+              exit = fadeOut(tween(250)),
               modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = if (isLandscape) 58.dp else 8.dp, start = 16.dp, end = 16.dp),
@@ -836,8 +843,8 @@ fun PlayerRoomScreen(
             if (!isLandscape) {
               androidx.compose.animation.AnimatedVisibility(
                 visible = hudVisible && !isLocked && session.mediaRef.isNotBlank(),
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(220)),
+                enter = fadeIn(tween(250)),
+                exit = fadeOut(tween(250)),
                 modifier = Modifier.align(Alignment.Center),
               ) {
                 Row(
@@ -984,6 +991,7 @@ fun PlayerRoomScreen(
                   exoPlayer = exoPlayer,
                   watchMode = if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) WatchMode.YOUTUBE else session.watchMode,
                   ytPositionMs = ytPositionMs,
+                  ytPositionMsFlow = ytPositionMsFlow,
                   ytDurationMs = ytDurationMs,
                   enabled = canControlPlayback && (session.mediaRef.isNotBlank() || session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC),
                   onSeekTo = onSeekTo,
@@ -1445,8 +1453,8 @@ fun PlayerRoomScreen(
 
       AnimatedVisibility(
         visible = hudVisible,
-        enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(240)),
+        enter = fadeIn(tween(250)),
+        exit = fadeOut(tween(250)),
         modifier = Modifier.fillMaxSize(),
       ) {
         if (isLocked) {
@@ -1641,6 +1649,7 @@ fun PlayerRoomScreen(
                     exoPlayer = exoPlayer,
                     watchMode = if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) WatchMode.YOUTUBE else session.watchMode,
                     ytPositionMs = ytPositionMs,
+                    ytPositionMsFlow = ytPositionMsFlow,
                     ytDurationMs = ytDurationMs,
                     enabled = canControlPlayback,
                     onSeekTo = onSeekTo,
@@ -1953,7 +1962,8 @@ private fun ExoSurfaceViewWithSubtitles(
 private fun IsolatedSeekBar(
   exoPlayer: ExoPlayer?,
   watchMode: WatchMode,
-  ytPositionMs: Long,
+  ytPositionMs: Long = 0L,
+  ytPositionMsFlow: StateFlow<Long>? = null,
   ytDurationMs: Long,
   enabled: Boolean,
   onSeekTo: (Long) -> Unit,
@@ -1962,6 +1972,13 @@ private fun IsolatedSeekBar(
   var durMs by remember { mutableLongStateOf(0L) }
   var dragging by remember { mutableStateOf(false) }
   var dragFraction by remember { mutableFloatStateOf(0f) }
+
+  // Isolated collection so ticking YouTube timestamps ONLY recomposes this leaf composable
+  val liveYtPosMs = if (watchMode == WatchMode.YOUTUBE && ytPositionMsFlow != null) {
+    ytPositionMsFlow.collectAsStateWithLifecycle().value
+  } else {
+    ytPositionMs
+  }
 
   LaunchedEffect(exoPlayer, watchMode) {
     if (watchMode == WatchMode.YOUTUBE) return@LaunchedEffect
@@ -1974,7 +1991,7 @@ private fun IsolatedSeekBar(
     }
   }
 
-  val displayPos = if (watchMode == WatchMode.YOUTUBE) ytPositionMs else posMs
+  val displayPos = if (watchMode == WatchMode.YOUTUBE) liveYtPosMs else posMs
   val displayDur = if (watchMode == WatchMode.YOUTUBE) ytDurationMs else durMs
   val fraction = if (dragging) {
     dragFraction

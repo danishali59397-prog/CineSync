@@ -149,9 +149,9 @@ class PartnerPresenceTracker(
     const val REMOTE_SYNC_SUPPRESS_MS = 1_800L
     const val EXO_SUPPRESS_MS = 1_800L
     const val YT_SUPPRESS_MS = 1_800L
-    const val YT_HARD_SEEK_THRESHOLD_MS = 3_500L
-    const val YT_SEEK_COOLDOWN_MS = 8_000L
-    const val EXO_SPEED_DEADZONE_MS = 250L
-    const val EXO_HARD_SEEK_THRESHOLD_MS = 2_000L
+    const val YT_HARD_SEEK_THRESHOLD_MS = 1_100L
+    const val YT_SEEK_COOLDOWN_MS = 7_000L
+    const val EXO_SPEED_DEADZONE_MS = 180L
+    const val EXO_HARD_SEEK_THRESHOLD_MS = 1_100L
   }
 }
