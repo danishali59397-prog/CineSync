@@ -53,6 +53,7 @@ import com.example.model.ConnectionState
 import com.example.model.ControlPolicy
 import com.example.model.ReactionParticle
 import com.example.model.RecentRoom
+import com.example.model.RelayDiagnostics
 import com.example.model.RoomSession
 import com.example.model.SubtitleConfig
 import com.example.model.SyncEvent
@@ -178,6 +179,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private var sleepTimerJob: Job? = null
 
   val connectionState: StateFlow<ConnectionState> = transport.connectionState
+  val relayDiagnostics: StateFlow<RelayDiagnostics> = transport.relayDiagnostics
 
   private val _activeSession = MutableStateFlow<RoomSession?>(null)
   val activeSession: StateFlow<RoomSession?> = _activeSession.asStateFlow()
@@ -369,17 +371,35 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
     viewModelScope.launch {
       transport.connectionState.collect { state ->
-        if (state == ConnectionState.CONNECTED && _activeSession.value?.isSolo == false) {
-          emitEvent(SyncEventType.JOIN_HELLO)
-          emitEvent(SyncEventType.JOIN)
+        val s = _activeSession.value
+        if (state == ConnectionState.CONNECTED && s != null && !s.isSolo) {
+          val needState = if (!s.isHost && s.mediaRef.isBlank()) "need_state" else ""
+          emitEvent(SyncEventType.JOIN_HELLO, note = needState)
+          emitEvent(SyncEventType.JOIN, note = needState)
+          if (s.isHost) {
+            emitRoomSyncState()
+          }
           emitMediaMeta()
           runClockCalibrationBurst()
         }
       }
     }
     viewModelScope.launch {
+      transport.relayDiagnostics.collect { diag ->
+        _syncMetrics.update {
+          it.copy(
+            activeBroker = diag.statusLabel,
+            relayDetail = diag.perRelaySummary.ifBlank { diag.lastError },
+            relayLastEvent = diag.lastEvent,
+          )
+        }
+      }
+    }
+    viewModelScope.launch {
       transport.activeEndpoint.collect { endpoint ->
-        _syncMetrics.update { it.copy(activeBroker = endpoint) }
+        if (endpoint.isNotBlank()) {
+          _syncMetrics.update { it.copy(activeBroker = endpoint) }
+        }
       }
     }
     viewModelScope.launch {
@@ -1862,11 +1882,35 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private fun startPresenceBeatLoop() {
     presenceBeatJob?.cancel()
     presenceBeatJob = viewModelScope.launch {
+      var beatTick = 0
       while (isActive) {
-        delay(PartnerPresenceTracker.HEARTBEAT_INTERVAL_MS)
         val s = _activeSession.value ?: break
         if (s.isSolo) break
-        emitEvent(SyncEventType.PRESENCE_BEAT)
+
+        val partnerOnline = presenceTracker.snapshot.isPartnerOnline
+        val guestNeedsMedia = !s.isHost && s.mediaRef.isBlank() && _hostSuggestedMovieTitle.value.isBlank()
+        val fastRetry = !partnerOnline || guestNeedsMedia
+
+        if (fastRetry) {
+          // Broadcast JOIN_HELLO every 2s until BOTH devices reach 2/2 AND guest has host state
+          emitEvent(
+            SyncEventType.JOIN_HELLO,
+            note = if (!s.isHost && s.mediaRef.isBlank()) "need_state" else "",
+          )
+          beatTick = 0
+          delay(2_000L)
+        } else {
+          delay(2_500L)
+          beatTick++
+          if (beatTick >= 2) {
+            beatTick = 0
+            emitEvent(
+              SyncEventType.PRESENCE_BEAT,
+              note = if (!s.isHost && s.mediaRef.isBlank()) "need_state" else "",
+            )
+          }
+        }
+
         val timedOut = presenceTracker.evaluateTimeout(System.currentTimeMillis())
         _roomPresence.value = presenceTracker.snapshot
         if (timedOut) {
@@ -1920,6 +1964,13 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     } else {
       PartnerPresenceTracker.EXO_SUPPRESS_MS
     }
+    val elapsedMs = if (event.isPlaying && event.sentAtMs > 0L) {
+      (now - event.sentAtMs).coerceIn(0L, 15_000L)
+    } else {
+      0L
+    }
+    val targetPosMs = (event.positionMs.coerceAtLeast(0L) + elapsedMs + syncController.userSceneOffsetMs)
+      .coerceAtLeast(0L)
 
     when (event.watchMode) {
       WatchMode.YOUTUBE, WatchMode.DIRECT_URL -> {
@@ -1934,13 +1985,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
             )
             _activeSession.value = updated
             presenceTracker.suppressLocalEventsFor(suppressMs, now)
-            pendingSeekOnReadyMs = event.positionMs.coerceAtLeast(0L)
+            pendingSeekOnReadyMs = targetPosMs
             lastHostPosMs = event.positionMs.coerceAtLeast(0L)
             lastHostSentAtMs = event.sentAtMs
             lastHostPlaying = event.isPlaying
             if (event.watchMode == WatchMode.YOUTUBE) {
-              _ytPositionMs.value = pendingSeekOnReadyMs
+              _ytPositionMs.value = targetPosMs
               if (event.durationMs > 0L) _ytDurationMs.value = event.durationMs
+              ytHandle.loadVideo(event.mediaRef, targetPosMs / 1000.0)
               if (event.isPlaying) {
                 ytHandle.play()
                 _isPlaying.value = true
@@ -1951,7 +2003,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
             } else {
               prepareMediaPlayer(updated)
               if (event.isPlaying) {
-                applyLocalPlay(emitToPartner = false, posMs = pendingSeekOnReadyMs)
+                applyLocalPlay(emitToPartner = false, posMs = targetPosMs)
               }
             }
             _partnerStatusPill.value = "Synced with Host: ${updated.mediaTitle}"
@@ -1960,8 +2012,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
             lastHostPosMs = event.positionMs.coerceAtLeast(0L)
             lastHostSentAtMs = event.sentAtMs
             lastHostPlaying = event.isPlaying
-            if (abs(currentPlaybackPositionMs() - event.positionMs) > PartnerPresenceTracker.YT_HARD_SEEK_THRESHOLD_MS) {
-              applyLocalSeek(event.positionMs, emitToPartner = false)
+            if (abs(currentPlaybackPositionMs() - targetPosMs) > PartnerPresenceTracker.YT_HARD_SEEK_THRESHOLD_MS) {
+              applyLocalSeek(targetPosMs, emitToPartner = false)
             }
             if (event.isPlaying && !_isPlaying.value) {
               applyLocalPlay(emitToPartner = false)
@@ -2090,8 +2142,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
     if (event.senderName.isNotBlank()) _partnerName.value = event.senderName
 
+    var newlyJoined = false
     if (!isLeaveEvent) {
-      val newlyJoined = presenceTracker.onPartnerPacket(event.senderId, event.senderName, now)
+      newlyJoined = presenceTracker.onPartnerPacket(event.senderId, event.senderName, now)
       _roomPresence.value = presenceTracker.snapshot
       if (newlyJoined) {
         val who = presenceTracker.snapshot.partnerName.ifBlank { "Partner" }
@@ -2127,7 +2180,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         runClockCalibrationBurst()
       }
       SyncEventType.JOIN_ACK -> {
-        if (!session.isHost && event.isHost && event.mediaTitle.isNotBlank()) {
+        if (!session.isHost && event.isHost && (event.mediaRef.isNotBlank() || event.mediaTitle.isNotBlank())) {
           applyRoomSyncStateFromHost(event, session)
         }
       }
@@ -2137,7 +2190,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         }
       }
       SyncEventType.PRESENCE_BEAT -> {
-        // Presence refreshed above; no further action needed.
+        if (session.isHost && (newlyJoined || event.note == "need_state")) {
+          emitRoomSyncState()
+        }
       }
       SyncEventType.JOIN -> {
         if (session.isHost) emitRoomSyncState()

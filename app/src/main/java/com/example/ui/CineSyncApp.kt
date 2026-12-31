@@ -146,6 +146,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
 
   // V5 Real-Device Fixes & Presence state
   val roomPresence by viewModel.roomPresence.collectAsStateWithLifecycle()
+  val relayDiagnostics by viewModel.relayDiagnostics.collectAsStateWithLifecycle()
   val hostSuggestedMovieTitle by viewModel.hostSuggestedMovieTitle.collectAsStateWithLifecycle()
   val showQuickTypeBarRequest by viewModel.showQuickTypeBarRequest.collectAsStateWithLifecycle()
 
@@ -428,6 +429,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         onOpenSleepTimer = viewModel::openSleepTimerSheet,
         onSendSpoilerChat = { text, sp -> viewModel.sendChatMessage(text, isSpoiler = sp) },
         roomPresence = roomPresence,
+        relayDiagnostics = relayDiagnostics,
         hostSuggestedMovieTitle = hostSuggestedMovieTitle,
         onChooseLocalMovie = {
           moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream"))

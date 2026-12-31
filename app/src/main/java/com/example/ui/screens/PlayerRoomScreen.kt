@@ -127,6 +127,7 @@ import com.example.cinema.SleepTimerState
 import com.example.model.ChatMessage
 import com.example.model.ConnectionState
 import com.example.model.ReactionParticle
+import com.example.model.RelayDiagnostics
 import com.example.model.RoomSession
 import com.example.model.SyncMetrics
 import com.example.model.VideoResizeOption
@@ -260,6 +261,7 @@ fun PlayerRoomScreen(
   onSendSpoilerChat: (String, Boolean) -> Unit = { txt, _ -> onSendChat(txt) },
   // V5 Real-Device Fix Props
   roomPresence: PartnerPresenceSnapshot = PartnerPresenceSnapshot(),
+  relayDiagnostics: RelayDiagnostics = RelayDiagnostics(),
   hostSuggestedMovieTitle: String = "",
   onChooseLocalMovie: () -> Unit = {},
   onOpenMoreTools: () -> Unit = {},
@@ -436,6 +438,12 @@ fun PlayerRoomScreen(
             presence = roomPresence,
             onClick = { if (!session.isSolo) onOpenSyncRadar() },
           )
+          if (!session.isSolo) {
+            RelayDebugStatusLine(
+              diagnostics = relayDiagnostics,
+              modifier = Modifier.padding(top = 2.dp),
+            )
+          }
         }
         if (!session.isSolo) {
           IconButton(onClick = onShareInvite, modifier = Modifier.testTag("share_invite_button")) {
@@ -522,9 +530,29 @@ fun PlayerRoomScreen(
               } else {
                 CircularProgressIndicator(color = SyncCyan, modifier = Modifier.size(28.dp))
                 Text(
-                  text = "Waiting for Host video stream…",
+                  text = when {
+                    !relayDiagnostics.isConnected && relayDiagnostics.hasError ->
+                      "Relay unreachable — check internet or tap badge"
+                    !relayDiagnostics.isConnected ->
+                      "Connecting to cloud relay…"
+                    !roomPresence.isPartnerOnline ->
+                      "Waiting for Host (1/2) • Code: ${session.roomCode}"
+                    else ->
+                      "Connected (2/2) — Loading Host video…"
+                  },
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                  text = relayDiagnostics.compactDebugLine,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = when {
+                    relayDiagnostics.isConnected -> LockGreen
+                    relayDiagnostics.hasError -> CinemaCoral
+                    else -> WarnAmber
+                  },
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
               }
             }
@@ -1372,6 +1400,12 @@ fun PlayerRoomScreen(
                 presence = roomPresence,
                 onClick = { if (!session.isSolo) onOpenSyncRadar() },
               )
+              if (!session.isSolo) {
+                RelayDebugStatusLine(
+                  diagnostics = relayDiagnostics,
+                  modifier = Modifier.padding(top = 2.dp),
+                )
+              }
             }
             if (!session.isSolo) {
               Surface(
@@ -1637,6 +1671,26 @@ private fun LivePartnerStatusPill(
       )
     }
   }
+}
+
+@Composable
+private fun RelayDebugStatusLine(
+  diagnostics: RelayDiagnostics,
+  modifier: Modifier = Modifier,
+) {
+  val color = when {
+    diagnostics.isConnected -> LockGreen
+    diagnostics.hasError -> CinemaCoral
+    else -> WarnAmber
+  }
+  Text(
+    text = diagnostics.compactDebugLine,
+    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+    color = color,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+    modifier = modifier.testTag("relay_debug_status_line"),
+  )
 }
 
 @Composable

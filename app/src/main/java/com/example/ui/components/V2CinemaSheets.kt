@@ -702,6 +702,12 @@ fun SyncRadarDialog(
       Spacer(Modifier.height(12.dp))
       RadarRow("Transport", connectionState.label, if (connectionState == ConnectionState.CONNECTED) LockGreen else WarnAmber)
       RadarRow("Endpoint", metrics.activeBroker.ifBlank { "Standby" }.take(34), MaterialTheme.colorScheme.onSurface)
+      if (metrics.relayDetail.isNotBlank()) {
+        RadarRow("Relays", metrics.relayDetail.take(36), MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      if (metrics.relayLastEvent.isNotBlank()) {
+        RadarRow("Last Event", metrics.relayLastEvent.take(32), SyncCyan)
+      }
       RadarRow("RTT Ping", "${metrics.rttMs} ms", if (metrics.rttMs < 150) LockGreen else WarnAmber)
       RadarRow("Current Drift", "${metrics.lastDriftMs} ms", if (kotlin.math.abs(metrics.lastDriftMs) < 120) LockGreen else WarnAmber)
       RadarRow("Active Speed", String.format(Locale.US, "%.2fx", metrics.appliedSpeed), SyncCyan)

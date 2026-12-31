@@ -140,7 +140,7 @@ fun SettingsDialog(
         placeholder = { Text(stringResource(R.string.settings_broker_hint)) },
         singleLine = true,
         supportingText = {
-          Text("Only wss:// allowed. Falls back to EMQX & HiveMQ automatically.")
+          Text("Only wss:// allowed. Mirrors across EMQX, Mosquitto & Eclipse (443) automatically.")
         },
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier

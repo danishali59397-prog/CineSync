@@ -174,6 +174,29 @@ data class UpdateManifest(
 )
 
 @Immutable
+data class RelayDiagnostics(
+  val connectedCount: Int = 0,
+  val totalRelays: Int = 0,
+  val statusLabel: String = "Relay: Idle",
+  val lastEvent: String = "no events",
+  val lastError: String = "",
+  val perRelaySummary: String = "",
+  val channelLabel: String = "",
+  val hasError: Boolean = false,
+) {
+  val isConnected: Boolean get() = connectedCount > 0
+  val compactDebugLine: String
+    get() = buildString {
+      append(statusLabel)
+      if (lastEvent.isNotBlank()) {
+        append(" • ").append(lastEvent)
+      } else if (lastError.isNotBlank() && connectedCount == 0) {
+        append(" • ").append(lastError.take(28))
+      }
+    }
+}
+
+@Immutable
 data class SyncMetrics(
   val rttMs: Long = 0L,
   val clockOffsetMs: Long = 0L,
@@ -184,6 +207,8 @@ data class SyncMetrics(
   val partnerDurationMs: Long = 0L,
   val userSceneOffsetMs: Long = 0L,
   val activeBroker: String = "",
+  val relayDetail: String = "",
+  val relayLastEvent: String = "",
 )
 
 @Immutable
