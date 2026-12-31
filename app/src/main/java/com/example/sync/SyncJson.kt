@@ -34,6 +34,9 @@ object SyncJson {
     appendField("nt", event.note)
     appendLong("sq", event.seq)
     if (event.executeAtMs > 0L) appendLong("ex", event.executeAtMs)
+    event.replyToMsgId?.takeIf { it.isNotBlank() }?.let { appendField("rid", it) }
+    event.replyToSender?.takeIf { it.isNotBlank() }?.let { appendField("rs", it.take(40)) }
+    event.replyToText?.takeIf { it.isNotBlank() }?.let { appendField("rt", it.take(MAX_REPLY_TEXT_LEN)) }
     append('}')
   }
 
@@ -67,6 +70,9 @@ object SyncJson {
       note = map.string("nt"),
       seq = map.long("sq"),
       executeAtMs = map.long("ex"),
+      replyToMsgId = map.nullableString("rid"),
+      replyToSender = map.nullableString("rs"),
+      replyToText = map.nullableString("rt")?.take(MAX_REPLY_TEXT_LEN),
     )
   }
 
@@ -194,6 +200,7 @@ object SyncJson {
   }
 
   private fun Map<String, Any?>.string(key: String): String = this[key] as? String ?: ""
+  private fun Map<String, Any?>.nullableString(key: String): String? = (this[key] as? String)?.takeIf { it.isNotBlank() }
   private fun Map<String, Any?>.bool(key: String): Boolean = this[key] as? Boolean ?: false
   private fun Map<String, Any?>.long(key: String): Long = when (val v = this[key]) {
     is Long -> v
@@ -202,4 +209,6 @@ object SyncJson {
     is String -> v.toLongOrNull() ?: 0L
     else -> 0L
   }
+
+  const val MAX_REPLY_TEXT_LEN = 140
 }

@@ -56,6 +56,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
@@ -85,15 +86,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -148,6 +153,7 @@ import com.example.ui.components.ChatBubble
 import com.example.ui.components.ChatCornerToast
 import com.example.ui.components.ChatDrawerOverlay
 import com.example.ui.components.CinemaTypingBar
+import com.example.ui.components.NewMessageJumpPill
 import com.example.ui.components.FloatingReactionsLayer
 import com.example.ui.components.IntermissionOverlay
 import com.example.ui.components.LivePollCornerPill
@@ -182,6 +188,7 @@ import com.example.ui.theme.WarnAmber
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -289,6 +296,8 @@ fun PlayerRoomScreen(
   onTriggerClarityRewind: () -> Unit = {},
   onOpenSleepTimer: () -> Unit = {},
   onSendSpoilerChat: (String, Boolean) -> Unit = { txt, _ -> onSendChat(txt) },
+  onSendChatReply: (String, Boolean, ChatMessage?) -> Unit = { txt, sp, _ -> onSendSpoilerChat(txt, sp) },
+  isAppInForeground: Boolean = true,
   // V5 Real-Device Fix Props
   roomPresence: PartnerPresenceSnapshot = PartnerPresenceSnapshot(),
   relayDiagnostics: RelayDiagnostics = RelayDiagnostics(),
@@ -355,11 +364,16 @@ fun PlayerRoomScreen(
   var showQuickTypeBar by remember { mutableStateOf(false) }
   var quickDraft by remember { mutableStateOf("") }
   var quickSpoilerArmed by remember { mutableStateOf(false) }
+  var portraitReplyingTo by remember { mutableStateOf<ChatMessage?>(null) }
+  var portraitFocusTick by remember { mutableIntStateOf(0) }
+  var portraitHighlightId by remember { mutableStateOf<String?>(null) }
+  var portraitShowNewMsgPill by remember { mutableStateOf(false) }
   var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var isAutoDimmed by remember { mutableStateOf(false) }
   var savedBrightnessBeforeDim by remember { mutableFloatStateOf(-1f) }
   var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
   var pinchScale by remember { mutableFloatStateOf(1f) }
+  var zoomPillLabel by remember { mutableStateOf("") }
   var doubleTapFeedback by remember { mutableStateOf("") }
   var gestureHudLabel by remember { mutableStateOf("") }
   var gestureHudProgress by remember { mutableFloatStateOf(0f) }
@@ -427,20 +441,24 @@ fun PlayerRoomScreen(
       doubleTapFeedback = ""
     }
   }
+  LaunchedEffect(zoomPillLabel) {
+    if (zoomPillLabel.isNotEmpty()) {
+      delay(1_500L)
+      zoomPillLabel = ""
+    }
+  }
+  LaunchedEffect(portraitHighlightId) {
+    if (portraitHighlightId != null) {
+      delay(1_200L)
+      portraitHighlightId = null
+    }
+  }
 
-  val videoScaleModifier = when (resizeOption) {
-    VideoResizeOption.FIT -> Modifier.graphicsLayer {
-      scaleX = pinchScale
-      scaleY = pinchScale
-    }
-    VideoResizeOption.ZOOM -> Modifier.graphicsLayer {
-      scaleX = 1.28f * pinchScale
-      scaleY = 1.28f * pinchScale
-    }
-    VideoResizeOption.STRETCH -> Modifier.graphicsLayer {
-      scaleX = 1.18f * pinchScale
-      scaleY = 1.0f * pinchScale
-    }
+  // Strictly draw-phase scale (never recreates or reloads WebView or SurfaceView!)
+  val effectiveZoom = (resizeOption.scaleFactor * pinchScale).coerceIn(1.0f, 2.0f)
+  val videoScaleModifier = Modifier.graphicsLayer {
+    scaleX = effectiveZoom
+    scaleY = effectiveZoom
   }
 
   val isFullscreenOrPip = isLandscape || inPipMode
@@ -448,14 +466,37 @@ fun PlayerRoomScreen(
   val needsGuestLocalMovie = !session.isSolo && !session.isHost &&
     session.watchMode == WatchMode.LOCAL && session.mediaRef.isBlank()
   val isImeVisible = WindowInsets.isImeVisible
-  val latestMineMsgId = remember(chatMessages) {
-    chatMessages.lastOrNull { it.isMine && !it.isSystem }?.id
+  val latestMineMsgId by remember(chatMessages) {
+    derivedStateOf { chatMessages.lastOrNull { it.isMine && !it.isSystem }?.id }
   }
   val chatListState = rememberLazyListState()
-  LaunchedEffect(chatMessages.size, isFullscreenOrPip, isImeVisible) {
+  val portraitScope = rememberCoroutineScope()
+  val portraitNearBottom by remember {
+    derivedStateOf {
+      val info = chatListState.layoutInfo
+      val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+      info.totalItemsCount <= 1 || lastVisible >= info.totalItemsCount - 2
+    }
+  }
+
+  LaunchedEffect(chatMessages.size) {
+    if (isFullscreenOrPip || chatMessages.isEmpty()) return@LaunchedEffect
+    val latest = chatMessages.last()
+    if (latest.isMine || portraitNearBottom) {
+      portraitShowNewMsgPill = false
+      chatListState.animateScrollToItem(chatMessages.lastIndex)
+    } else if (!latest.isSystem) {
+      portraitShowNewMsgPill = true
+    }
+  }
+  LaunchedEffect(isFullscreenOrPip, isImeVisible) {
     if (!isFullscreenOrPip && chatMessages.isNotEmpty()) {
+      portraitShowNewMsgPill = false
       chatListState.animateScrollToItem(chatMessages.lastIndex)
     }
+  }
+  LaunchedEffect(portraitNearBottom) {
+    if (portraitNearBottom) portraitShowNewMsgPill = false
   }
 
   // Single root tree: Slot 0 of Column ALWAYS holds the exact same video surface instance
@@ -497,7 +538,7 @@ fun PlayerRoomScreen(
             .onSizeChanged { containerSize = it }
         }
 
-        Box(modifier = videoBoxModifier) {
+        Box(modifier = videoBoxModifier.clipToBounds()) {
           // ---- SINGLE PERSISTENT VIDEO HOST ----
           if (session.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC && webrtcHandle != null) {
             WebRtcP2pVideoHost(
@@ -510,7 +551,9 @@ fun PlayerRoomScreen(
               onPlaybackState = onWebRtcPlaybackState,
               onNetworkStats = onWebRtcNetworkStats,
               onNatBlocked = onWebRtcNatBlocked,
-              modifier = Modifier.fillMaxSize(),
+              modifier = Modifier
+                .fillMaxSize()
+                .then(videoScaleModifier),
             )
           } else if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
             YouTubePlayerHost(
@@ -520,7 +563,9 @@ fun PlayerRoomScreen(
               onReady = onYtReady,
               onStateChanged = onYtStateChanged,
               onError = onYtError,
-              modifier = Modifier.fillMaxSize(),
+              modifier = Modifier
+                .fillMaxSize()
+                .then(videoScaleModifier),
             )
           } else if (session.watchMode != WatchMode.YOUTUBE && exoPlayer != null && session.mediaRef.isNotBlank()) {
             ExoSurfaceViewWithSubtitles(
@@ -648,15 +693,23 @@ fun PlayerRoomScreen(
                     onDoubleTap = { offset ->
                       lastInteractionMs = System.currentTimeMillis()
                       restoreBrightnessIfDimmed()
-                      if (isLocked || !canControlPlayback || pointerModeEnabled) return@detectTapGestures
+                      if (isLocked || pointerModeEnabled) return@detectTapGestures
+                      if (offset.x >= containerSize.width * 0.4f && offset.x <= containerSize.width * 0.6f) {
+                        if (pinchScale > 1.04f) {
+                          pinchScale = 1.0f
+                          zoomPillLabel = "Zoom: ${resizeOption.label}"
+                        } else if (canControlPlayback) {
+                          onPlayPauseClick()
+                        }
+                        return@detectTapGestures
+                      }
+                      if (!canControlPlayback) return@detectTapGestures
                       if (offset.x < containerSize.width * 0.4f) {
                         onSeekDelta(-10_000L)
                         doubleTapFeedback = "−10s"
                       } else if (offset.x > containerSize.width * 0.6f) {
                         onSeekDelta(10_000L)
                         doubleTapFeedback = "+10s"
-                      } else {
-                        onPlayPauseClick()
                       }
                     },
                   )
@@ -690,10 +743,15 @@ fun PlayerRoomScreen(
                   )
                 }
                 .then(
-                  if (isLandscape && !isLocked) {
-                    Modifier.pointerInput(isLocked) {
+                  if (!isLocked) {
+                    Modifier.pointerInput(isLocked, resizeOption) {
                       detectTransformGestures { _, _, zoom, _ ->
-                        if (zoom != 1f) pinchScale = (pinchScale * zoom).coerceIn(1f, 2.2f)
+                        if (zoom != 1f) {
+                          val next = (pinchScale * zoom).coerceIn(1.0f, 2.0f)
+                          pinchScale = next
+                          val pct = (resizeOption.scaleFactor * next).coerceIn(1.0f, 2.0f)
+                          zoomPillLabel = "Zoom: ${String.format(java.util.Locale.US, "%.1fx", pct)}"
+                        }
                       }
                     }
                   } else {
@@ -702,14 +760,14 @@ fun PlayerRoomScreen(
                 ),
             )
 
-            // Scrim: strictly transparent when HUD hidden, max 0.30f alpha when visible (smooth 250ms fade)
+            // Scrim: strictly transparent when HUD hidden, max 0.30f alpha when visible (smooth 180ms fade)
             val scrimColor by animateColorAsState(
               targetValue = if (hudVisible && !isLocked && session.mediaRef.isNotBlank()) {
                 ComposeColor.Black.copy(alpha = 0.28f)
               } else {
                 ComposeColor.Transparent
               },
-              animationSpec = tween(durationMillis = 250),
+              animationSpec = tween(durationMillis = 180),
               label = "hudScrimFade",
             )
             Box(
@@ -776,6 +834,29 @@ fun PlayerRoomScreen(
                     color = ComposeColor.White,
                   )
                 }
+              }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+              visible = zoomPillLabel.isNotEmpty(),
+              enter = fadeIn(tween(150)),
+              exit = fadeOut(tween(150)),
+              modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = if (isLandscape) 60.dp else 10.dp),
+            ) {
+              Surface(
+                color = GlassPillSurface,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.12f)),
+                modifier = Modifier.testTag("video_zoom_pill"),
+              ) {
+                Text(
+                  text = zoomPillLabel,
+                  style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                  color = SyncCyan,
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
               }
             }
 
@@ -1211,22 +1292,63 @@ fun PlayerRoomScreen(
                 contentAlignment = Alignment.Center,
               ) {
                 Text(
-                  text = "Live E2E encrypted chat.\nTap “Full” above for immersive widescreen cinema.",
+                  text = "Live E2E encrypted chat • Swipe right on a message to reply.\nTap “Full” above for immersive widescreen cinema.",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
             } else {
-              LazyColumn(
-                state = chatListState,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+              Box(
                 modifier = Modifier
                   .weight(1f)
-                  .fillMaxWidth()
-                  .padding(horizontal = 10.dp),
+                  .fillMaxWidth(),
               ) {
-                items(chatMessages, key = { it.id }) { msg ->
-                  ChatBubble(msg = msg, isLatestMine = msg.isMine && msg.id == latestMineMsgId)
+                LazyColumn(
+                  state = chatListState,
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp),
+                ) {
+                  items(
+                    items = chatMessages,
+                    key = { it.id },
+                    contentType = { if (it.isSystem) "sys" else "msg" },
+                  ) { msg ->
+                    ChatBubble(
+                      msg = msg,
+                      isLatestMine = msg.isMine && msg.id == latestMineMsgId,
+                      isHighlighted = msg.id == portraitHighlightId,
+                      onRequestReply = {
+                        portraitReplyingTo = it
+                        portraitFocusTick++
+                      },
+                      onQuoteClick = { targetId ->
+                        val idx = chatMessages.indexOfFirst { it.id == targetId }
+                        if (idx >= 0) {
+                          portraitHighlightId = targetId
+                          portraitScope.launch { chatListState.animateScrollToItem(idx) }
+                        }
+                      },
+                    )
+                  }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                  visible = portraitShowNewMsgPill,
+                  enter = fadeIn(tween(150)),
+                  exit = fadeOut(tween(140)),
+                  modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp),
+                ) {
+                  NewMessageJumpPill(
+                    onClick = {
+                      portraitShowNewMsgPill = false
+                      if (chatMessages.isNotEmpty()) {
+                        portraitScope.launch { chatListState.animateScrollToItem(chatMessages.lastIndex) }
+                      }
+                    },
+                  )
                 }
               }
             }
@@ -1243,14 +1365,21 @@ fun PlayerRoomScreen(
               },
               onToggleSpoiler = { quickSpoilerArmed = !quickSpoilerArmed },
               onSend = { text, sp ->
-                onSendSpoilerChat(text, sp)
+                onSendChatReply(text, sp, portraitReplyingTo)
                 quickDraft = ""
                 quickSpoilerArmed = false
+                portraitReplyingTo = null
                 onTypingChanged(false)
               },
-              onQuickReplyTap = { phrase -> onSendChat(phrase) },
+              onQuickReplyTap = { phrase ->
+                onSendChatReply(phrase, false, portraitReplyingTo)
+                portraitReplyingTo = null
+              },
               applyImePadding = false,
               showQuickReplies = !isImeVisible,
+              replyingTo = portraitReplyingTo,
+              onCancelReply = { portraitReplyingTo = null },
+              focusRequestTick = portraitFocusTick,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             )
           } else {
@@ -1369,7 +1498,7 @@ fun PlayerRoomScreen(
         }
       }
 
-      if (isRecordingVoice) {
+      if (isRecordingVoice && isAppInForeground) {
         val pulse by rememberInfiniteTransition(label = "micPulse").animateFloat(
           initialValue = 0.9f,
           targetValue = 1.12f,
@@ -1469,6 +1598,7 @@ fun PlayerRoomScreen(
       if (!hudVisible && !showChatDrawer && !session.isSolo && unreadChatCount > 0) {
         UnreadFloatingChatButton(
           unreadCount = unreadChatCount,
+          animatePulse = isAppInForeground,
           onClick = onToggleChat,
           modifier = Modifier
             .align(Alignment.BottomEnd)
@@ -1478,8 +1608,8 @@ fun PlayerRoomScreen(
 
       AnimatedVisibility(
         visible = hudVisible,
-        enter = fadeIn(tween(250)),
-        exit = fadeOut(tween(250)),
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(160)),
         modifier = Modifier.fillMaxSize(),
       ) {
         if (isLocked) {
@@ -1703,12 +1833,30 @@ fun PlayerRoomScreen(
                   if (unreadChatCount > 0) {
                     UnreadCountBadge(
                       count = unreadChatCount,
+                      animatePulse = hudVisible && isAppInForeground,
                       modifier = Modifier
                         .align(Alignment.TopEnd)
                         .offset(x = (-2).dp, y = 4.dp),
                     )
                   }
                 }
+              }
+              IconButton(
+                onClick = {
+                  lastInteractionMs = System.currentTimeMillis()
+                  val all = VideoResizeOption.entries
+                  val nextOption = all[(all.indexOf(resizeOption) + 1) % all.size]
+                  pinchScale = 1.0f
+                  zoomPillLabel = "Zoom: ${nextOption.label}"
+                  onCycleResizeMode()
+                },
+                modifier = Modifier.testTag("resize_zoom_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.AspectRatio,
+                  contentDescription = "Cycle video zoom",
+                  tint = if (resizeOption != VideoResizeOption.FIT || pinchScale > 1.04f) SyncCyan else ComposeColor.White,
+                )
               }
               Surface(
                 onClick = onToggleFullscreen,
@@ -1781,6 +1929,7 @@ fun PlayerRoomScreen(
           onRequestAudioPermission = onRequestAudioPermission,
           onSendMessage = onSendChat,
           onSendSpoilerMessage = onSendSpoilerChat,
+          onSendReply = onSendChatReply,
           onSendReaction = onSendReaction,
           onCreatePoll = onCreatePoll,
           onTypingChanged = onTypingChanged,
@@ -1795,19 +1944,24 @@ fun PlayerRoomScreen(
 @Composable
 private fun UnreadCountBadge(
   count: Int,
+  animatePulse: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val label = if (count > 9) "9+" else count.toString()
-  val pulseTransition = rememberInfiniteTransition(label = "unread_pulse")
-  val scale by pulseTransition.animateFloat(
-    initialValue = 1.0f,
-    targetValue = 1.15f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 650),
-      repeatMode = RepeatMode.Reverse,
-    ),
-    label = "unread_badge_scale",
-  )
+  val scale = if (animatePulse) {
+    val pulseTransition = rememberInfiniteTransition(label = "unread_pulse")
+    pulseTransition.animateFloat(
+      initialValue = 1.0f,
+      targetValue = 1.15f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 650),
+        repeatMode = RepeatMode.Reverse,
+      ),
+      label = "unread_badge_scale",
+    ).value
+  } else {
+    1.0f
+  }
   Surface(
     color = CinemaCoral,
     shape = CircleShape,
@@ -1831,13 +1985,14 @@ private fun UnreadCountBadge(
 @Composable
 private fun UnreadFloatingChatButton(
   unreadCount: Int,
+  animatePulse: Boolean = true,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Box(modifier = modifier) {
     Surface(
       onClick = onClick,
-      color = ComposeColor.Black.copy(alpha = 0.78f),
+      color = ComposeColor(0xD9090C12),
       border = BorderStroke(1.5.dp, CinemaCoral.copy(alpha = 0.9f)),
       shape = CircleShape,
       modifier = Modifier
@@ -1855,6 +2010,7 @@ private fun UnreadFloatingChatButton(
     }
     UnreadCountBadge(
       count = unreadCount,
+      animatePulse = animatePulse,
       modifier = Modifier
         .align(Alignment.TopEnd)
         .offset(x = 4.dp, y = (-4).dp),
@@ -1976,8 +2132,9 @@ private fun ExoSurfaceViewWithSubtitles(
   LaunchedEffect(resizeOption) {
     aspectFrameRef?.resizeMode = when (resizeOption) {
       VideoResizeOption.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-      VideoResizeOption.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-      VideoResizeOption.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+      VideoResizeOption.FILL,
+      VideoResizeOption.CINEMA_ZOOM,
+      VideoResizeOption.MAX -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
     }
   }
 

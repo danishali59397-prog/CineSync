@@ -66,9 +66,9 @@ private val ObsidianGoldScheme = buildMoodScheme(
   primaryDim = GoldPrimaryDim,
   secondary = GoldSecondary,
   secondaryDim = GoldSecondaryDim,
-  high = Color(0xFF1F2331),
-  highest = Color(0xFF282D3E),
-  border = Color(0xFF2C3245),
+  high = Color(0xFF1B2230),
+  highest = Color(0xFF232C3D),
+  border = Color(0x14FFFFFF),
 )
 
 private val CrimsonImaxScheme = buildMoodScheme(
@@ -111,10 +111,10 @@ private val CozyAmberScheme = buildMoodScheme(
 )
 
 private val CineSyncShapes = Shapes(
-  small = RoundedCornerShape(10.dp),
+  small = RoundedCornerShape(12.dp),
   medium = RoundedCornerShape(16.dp),
-  large = RoundedCornerShape(22.dp),
-  extraLarge = RoundedCornerShape(28.dp),
+  large = RoundedCornerShape(20.dp),
+  extraLarge = RoundedCornerShape(24.dp),
 )
 
 @Composable

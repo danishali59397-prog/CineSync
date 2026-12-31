@@ -162,6 +162,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val relayDiagnostics by viewModel.relayDiagnostics.collectAsStateWithLifecycle()
   val hostSuggestedMovieTitle by viewModel.hostSuggestedMovieTitle.collectAsStateWithLifecycle()
   val showQuickTypeBarRequest by viewModel.showQuickTypeBarRequest.collectAsStateWithLifecycle()
+  val isAppInForeground by viewModel.isAppInForegroundFlow.collectAsStateWithLifecycle()
 
   // V5 Master Upgrade state
   val slowNetAntiBuffer by viewModel.slowNetAntiBuffer.collectAsStateWithLifecycle()
@@ -503,6 +504,8 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         onTriggerClarityRewind = viewModel::triggerSmartClarityRewind,
         onOpenSleepTimer = viewModel::openSleepTimerSheet,
         onSendSpoilerChat = { text, sp -> viewModel.sendChatMessage(text, isSpoiler = sp) },
+        onSendChatReply = { text, sp, replyTo -> viewModel.sendChatReply(text, isSpoiler = sp, replyTo = replyTo) },
+        isAppInForeground = isAppInForeground,
         roomPresence = roomPresence,
         relayDiagnostics = relayDiagnostics,
         hostSuggestedMovieTitle = hostSuggestedMovieTitle,

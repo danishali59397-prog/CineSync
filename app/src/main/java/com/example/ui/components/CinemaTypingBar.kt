@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -64,6 +66,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.cinema.SpoilerChatCodec
+import com.example.model.ChatMessage
+import com.example.ui.theme.SyncCyan
 
 /**
  * Translucent cinema chat input bar.
@@ -84,12 +89,27 @@ fun CinemaTypingBar(
   applyImePadding: Boolean = true,
   isFullscreenFloating: Boolean = false,
   showQuickReplies: Boolean = true,
+  replyingTo: ChatMessage? = null,
+  onCancelReply: () -> Unit = {},
+  focusRequestTick: Int = 0,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
   val textColor = if (isFullscreenFloating) Color.White.toArgb() else MaterialTheme.colorScheme.onSurface.toArgb()
   val hintColor = if (isFullscreenFloating) Color.White.copy(alpha = 0.62f).toArgb() else MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
   var isDictating by remember { mutableStateOf(false) }
+  var editTextRef by remember { mutableStateOf<EditText?>(null) }
+
+  androidx.compose.runtime.LaunchedEffect(focusRequestTick) {
+    if (focusRequestTick > 0) {
+      editTextRef?.let { et ->
+        et.requestFocus()
+        val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
+          as? android.view.inputmethod.InputMethodManager
+        imm?.showSoftInput(et, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+      }
+    }
+  }
 
   val speechRecognizer = remember {
     runCatching {
@@ -205,8 +225,71 @@ fun CinemaTypingBar(
       }
     }
 
+    AnimatedVisibility(
+      visible = replyingTo != null,
+      enter = fadeIn(androidx.compose.animation.core.tween(160)) + expandVertically(),
+      exit = fadeOut(androidx.compose.animation.core.tween(140)) + shrinkVertically(),
+    ) {
+      val target = replyingTo
+      if (target != null) {
+        val replyName = if (target.isMine) "You" else target.senderName
+        val snippet = if (SpoilerChatCodec.isSpoiler(target.text)) "Spoiler message" else target.text
+        Surface(
+          color = if (isFullscreenFloating) Color(0xE6131924) else MaterialTheme.colorScheme.surfaceContainerHigh,
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .testTag("reply_preview_bar"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .width(3.dp)
+                .height(30.dp)
+                .background(SyncCyan, RoundedCornerShape(999.dp)),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Replying to $replyName",
+                style = MaterialTheme.typography.labelSmall,
+                color = SyncCyan,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = snippet,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            IconButton(
+              onClick = onCancelReply,
+              modifier = Modifier.testTag("cancel_reply_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Cancel reply",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+
     Surface(
-      color = if (isFullscreenFloating) Color.Black.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+      color = if (isFullscreenFloating) Color(0xD9090C12) else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
       border = BorderStroke(
         width = 1.dp,
         color = if (spoilerArmed) {
@@ -240,7 +323,7 @@ fun CinemaTypingBar(
 
         AndroidView(
           factory = { ctx ->
-            EditText(ctx).apply {
+            EditText(ctx).also { editTextRef = it }.apply {
               background = null
               setSingleLine(!isFullscreenFloating)
               maxLines = if (isFullscreenFloating) 2 else 1
@@ -300,6 +383,7 @@ fun CinemaTypingBar(
             }
           },
           update = { editText ->
+            editTextRef = editText
             editText.setSingleLine(!isFullscreenFloating)
             editText.maxLines = if (isFullscreenFloating) 2 else 1
             editText.setHorizontallyScrolling(!isFullscreenFloating)

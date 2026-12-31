@@ -53,29 +53,96 @@ class CineSyncDeepAuditUnitTest {
       )
     }
 
-    // Exact boundary: 1100ms holds, 1101ms seeks
+    // Exact boundary: 3000ms holds; 3001ms requires 2 consecutive ticks before seeking
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 21_100L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
+      brain.evaluateDrift(expectedPosMs = 23_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
+    )
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 23_001L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 21_101L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 23_001L, localPosMs = 20_000L, isYouTube = true, nowMs = 102_500L) is SmartSyncBrain.Decision.HardSeek,
     )
 
-    // Cooldown of 7000ms blocks rapid back-to-back seeks
+    // Cooldown of 15000ms blocks rapid back-to-back seeks
     brain.markYouTubeSeek(100_000L)
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 106_999L),
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 110_000L),
+    )
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 114_999L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 107_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 115_000L) is SmartSyncBrain.Decision.HardSeek,
     )
 
-    // Reset clears seek cooldown
+    // User action suppresses auto-seek for 2500ms
     brain.reset()
+    brain.markUserAction(200_000L)
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 201_000L),
+    )
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 202_499L),
+    )
+    assertEquals(
+      SmartSyncBrain.Decision.Hold,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 202_500L),
+    )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 101_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 205_000L) is SmartSyncBrain.Decision.HardSeek,
+    )
+  }
+
+  @Test
+  fun playbackPacketGuard_dropsDuplicateEventIdsAndStaleReplays() {
+    val guard = com.example.sync.PlaybackPacketGuard(maxIds = 100, maxStaleMs = 5_000L)
+    // Fresh packet accepted once
+    assertTrue(guard.shouldAccept(eventId = "evt_1", sentAtMs = 10_000L, nowMs = 10_500L))
+    // Duplicate eventId rejected
+    assertFalse(guard.shouldAccept(eventId = "evt_1", sentAtMs = 10_000L, nowMs = 10_800L))
+    // Stale MQTT replay (> 5000ms old) rejected
+    assertFalse(guard.shouldAccept(eventId = "evt_stale", sentAtMs = 10_000L, nowMs = 15_001L))
+    // Exact boundary (5000ms old) still accepted
+    assertTrue(guard.shouldAccept(eventId = "evt_edge", sentAtMs = 10_000L, nowMs = 15_000L))
+
+    // Bounded capacity evicts oldest beyond 100
+    for (i in 1..105) {
+      assertTrue(guard.shouldAccept(eventId = "id_$i", sentAtMs = 20_000L, nowMs = 20_100L))
+    }
+    assertTrue(guard.shouldAccept(eventId = "id_1", sentAtMs = 20_000L, nowMs = 20_200L))
+    assertFalse(guard.shouldAccept(eventId = "id_105", sentAtMs = 20_000L, nowMs = 20_200L))
+  }
+
+  @Test
+  fun youtubeEmbedConfig_shouldLoadVideoGuardsUnchangedVideoIdAndDisablesLoop() {
+    assertFalse(com.example.player.YouTubeEmbedConfig.shouldLoadVideo("dQw4w9WgXcQ", "dQw4w9WgXcQ"))
+    assertFalse(
+      com.example.player.YouTubeEmbedConfig.shouldLoadVideo(
+        "dQw4w9WgXcQ",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      ),
+    )
+    assertTrue(com.example.player.YouTubeEmbedConfig.shouldLoadVideo("dQw4w9WgXcQ", "9bZkp7q19f0"))
+    assertTrue(
+      com.example.player.YouTubeEmbedConfig.buildEmbedUrl("dQw4w9WgXcQ", useNocookie = false).contains("loop=0"),
+    )
+    assertTrue(
+      com.example.player.YouTubeEmbedConfig.buildEmbedUrl("dQw4w9WgXcQ", useNocookie = true).contains("loop=0"),
+    )
+    assertEquals(
+      12_500L,
+      SmartSyncBrain.projectHostPositionMs(hostPosMs = 10_000L, sentAtMs = 5_000L, nowMs = 7_500L, clockOffsetMs = 0L, isPlaying = true),
+    )
+    assertEquals(
+      10_000L,
+      SmartSyncBrain.projectHostPositionMs(hostPosMs = 10_000L, sentAtMs = 5_000L, nowMs = 7_500L, clockOffsetMs = 0L, isPlaying = false),
     )
   }
 

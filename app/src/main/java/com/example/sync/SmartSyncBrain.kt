@@ -42,16 +42,28 @@ class SmartSyncBrain {
     private set
   var lastYouTubeSeekAtMs: Long = 0L
     private set
+  var lastUserActionAtMs: Long = 0L
+    private set
+  var consecutiveYtOverDriftTicks: Int = 0
+    private set
 
   fun reset() {
     rttWindow.clear()
     rollingRttMs = 0L
     isNudgingSpeed = false
     lastYouTubeSeekAtMs = 0L
+    lastUserActionAtMs = 0L
+    consecutiveYtOverDriftTicks = 0
   }
 
   fun markYouTubeSeek(nowMs: Long) {
     lastYouTubeSeekAtMs = nowMs
+    consecutiveYtOverDriftTicks = 0
+  }
+
+  fun markUserAction(nowMs: Long) {
+    lastUserActionAtMs = nowMs
+    consecutiveYtOverDriftTicks = 0
   }
 
   /**
@@ -96,16 +108,25 @@ class SmartSyncBrain {
     isSeeking: Boolean = false,
   ): Decision {
     if (!isPlaying || isBuffering || isSeeking) {
+      consecutiveYtOverDriftTicks = 0
       return Decision.Hold
     }
     val drift = expectedPosMs - localPosMs
     val absDrift = abs(drift)
 
     if (isYouTube) {
-      // Strictly never speed-nudge YouTube IFrame; seek at > 1100ms with >= 7000ms cooldown.
+      // Strictly never speed-nudge YouTube IFrame; require > 3000ms across 2 consecutive ticks,
+      // >= 15000ms cooldown, and >= 2500ms after any user action.
       isNudgingSpeed = false
+      val userGuardOk = nowMs <= 0L || lastUserActionAtMs <= 0L || (nowMs - lastUserActionAtMs) >= USER_ACTION_SUPPRESS_MS
       val cooldownOk = nowMs <= 0L || lastYouTubeSeekAtMs <= 0L || (nowMs - lastYouTubeSeekAtMs) >= YT_SEEK_COOLDOWN_MS
-      return if (absDrift > YT_HARD_SEEK_MS && cooldownOk) {
+      if (!userGuardOk || absDrift <= YT_HARD_SEEK_MS) {
+        consecutiveYtOverDriftTicks = 0
+        return Decision.Hold
+      }
+      consecutiveYtOverDriftTicks++
+      return if (consecutiveYtOverDriftTicks >= YT_CONSECUTIVE_DRIFT_TICKS_REQUIRED && cooldownOk) {
+        consecutiveYtOverDriftTicks = 0
         if (nowMs > 0L) lastYouTubeSeekAtMs = nowMs
         Decision.HardSeek(targetPosMs = expectedPosMs.coerceAtLeast(0L), driftMs = drift)
       } else {
@@ -154,13 +175,29 @@ class SmartSyncBrain {
     const val EXO_DEADZONE_MS = 180L
     const val EXO_SPEED_RELEASE_MS = 100L
     const val EXO_HARD_SEEK_MS = 1_100L
-    const val YT_HARD_SEEK_MS = 1_100L
-    const val YT_SEEK_COOLDOWN_MS = 7_000L
+    const val YT_HARD_SEEK_MS = 3_000L
+    const val YT_SEEK_COOLDOWN_MS = 15_000L
+    const val YT_CONSECUTIVE_DRIFT_TICKS_REQUIRED = 2
+    const val USER_ACTION_SUPPRESS_MS = 2_500L
+    const val MAX_STALE_PLAYBACK_PACKET_MS = 5_000L
     const val SPEED_CATCH_UP = 1.04f
     const val SPEED_SLOW_DOWN = 0.96f
     const val SPEED_NORMAL = 1.00f
     const val DURATION_MISMATCH_SLIDER_THRESHOLD_MS = 8_000L
     const val MAX_RTT_SAMPLES = 5
+
+    /** Forward-projects the Host position using wall-clock delta + clock offset while playing. */
+    fun projectHostPositionMs(
+      hostPosMs: Long,
+      sentAtMs: Long,
+      nowMs: Long,
+      clockOffsetMs: Long = 0L,
+      isPlaying: Boolean = true,
+    ): Long {
+      if (!isPlaying || sentAtMs <= 0L) return hostPosMs.coerceAtLeast(0L)
+      val elapsed = (nowMs - sentAtMs + clockOffsetMs).coerceAtLeast(0L)
+      return (hostPosMs + elapsed).coerceAtLeast(0L)
+    }
 
     /** Computes max(200, min(900, rttMs / 2 + 150)) so mobile data lag spikes never freeze start. */
     fun computeExecuteLeadMs(rttMs: Long): Long =
@@ -180,6 +217,51 @@ class SmartSyncBrain {
       val clamped = attempt.coerceIn(0, 3)
       return 1_000L shl clamped
     }
+  }
+}
+
+/**
+ * Pure-JVM bounded guard for PLAY, PAUSE, SEEK, and HEARTBEAT packets:
+ * - Tracks the last [maxIds] processed eventIds so duplicate/replayed frames are ignored.
+ * - Drops stale packets older than [maxStaleMs] (e.g., MQTT reconnect replays).
+ */
+class PlaybackPacketGuard(
+  private val maxIds: Int = 100,
+  private val maxStaleMs: Long = SmartSyncBrain.MAX_STALE_PLAYBACK_PACKET_MS,
+) {
+  private val seenIds = HashSet<String>(maxIds * 2)
+  private val order = ArrayDeque<String>(maxIds)
+
+  @Synchronized
+  fun reset() {
+    seenIds.clear()
+    order.clear()
+  }
+
+  /**
+   * Returns true if the packet should be processed; false if duplicate eventId or stale (>5000ms).
+   */
+  @Synchronized
+  fun shouldAccept(
+    eventId: String,
+    sentAtMs: Long,
+    nowMs: Long,
+    clockOffsetMs: Long = 0L,
+  ): Boolean {
+    if (eventId.isNotBlank() && seenIds.contains(eventId)) return false
+    if (sentAtMs > 0L) {
+      val ageMs = nowMs + clockOffsetMs - sentAtMs
+      if (ageMs > maxStaleMs) return false
+    }
+    if (eventId.isNotBlank()) {
+      seenIds.add(eventId)
+      order.addLast(eventId)
+      while (order.size > maxIds) {
+        val oldest = order.removeFirst()
+        seenIds.remove(oldest)
+      }
+    }
+    return true
   }
 }
 

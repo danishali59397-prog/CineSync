@@ -26,10 +26,11 @@ enum class ConnectionState(val label: String) {
   SOLO("Solo Mode"),
 }
 
-enum class VideoResizeOption(val label: String) {
-  FIT("Fit"),
-  ZOOM("Zoom"),
-  STRETCH("Stretch"),
+enum class VideoResizeOption(val label: String, val scaleFactor: Float) {
+  FIT("Fit", 1.0f),
+  FILL("Fill", 1.18f),
+  CINEMA_ZOOM("Cinema Zoom", 1.35f),
+  MAX("Max", 1.5f),
 }
 
 enum class HostStreamMode(val label: String) {
@@ -121,6 +122,9 @@ data class SyncEvent(
   val note: String = "",
   val seq: Long = 0L,
   val executeAtMs: Long = 0L,
+  val replyToMsgId: String? = null,
+  val replyToSender: String? = null,
+  val replyToText: String? = null,
 )
 
 enum class MessageStatus {
@@ -138,6 +142,9 @@ data class ChatMessage(
   val isMine: Boolean,
   val isSystem: Boolean = false,
   val status: MessageStatus = MessageStatus.SENT,
+  val replyToMsgId: String? = null,
+  val replyToSender: String? = null,
+  val replyToText: String? = null,
 )
 
 /**
@@ -178,14 +185,52 @@ class ChatStateTracker {
     return 0
   }
 
-  /** Marks sender's message matching [lastSeenMsgId] and all earlier own messages as SEEN. */
-  fun applySeenReceipt(messages: List<ChatMessage>, lastSeenMsgId: String): List<ChatMessage> {
-    if (lastSeenMsgId.isBlank()) return messages
-    val targetIdx = messages.indexOfLast { it.isMine && !it.isSystem && it.id == lastSeenMsgId }
-    if (targetIdx < 0) return messages
+  /**
+   * Marks sender's outgoing messages as SEEN up to [lastSeenMsgId] and/or with
+   * `timestampMs <= seenAtMs` (if provided).
+   */
+  fun applySeenReceipt(
+    messages: List<ChatMessage>,
+    lastSeenMsgId: String,
+    seenAtMs: Long = 0L,
+  ): List<ChatMessage> {
+    if (lastSeenMsgId.isBlank() && seenAtMs <= 0L) return messages
+    val targetIdx = if (lastSeenMsgId.isNotBlank()) {
+      messages.indexOfLast { it.isMine && !it.isSystem && it.id == lastSeenMsgId }
+    } else {
+      -1
+    }
     var changed = false
     val updated = messages.mapIndexed { idx, msg ->
-      if (idx <= targetIdx && msg.isMine && !msg.isSystem && msg.status != MessageStatus.SEEN) {
+      val coveredById = targetIdx >= 0 && idx <= targetIdx
+      val coveredByTime = seenAtMs > 0L && msg.timestampMs > 0L && msg.timestampMs <= seenAtMs
+      if ((coveredById || coveredByTime) && msg.isMine && !msg.isSystem && msg.status != MessageStatus.SEEN) {
+        changed = true
+        msg.copy(status = MessageStatus.SEEN)
+      } else {
+        msg
+      }
+    }
+    return if (changed) updated else messages
+  }
+
+  /**
+   * Implicit Seen Guarantee: when ANY incoming partner CHAT arrives, every prior outgoing
+   * message with `timestampMs <= incomingTimestampMs` (or all prior if timestamp unavailable)
+   * is marked SEEN immediately.
+   */
+  fun markPriorOwnSeenOnIncoming(
+    messages: List<ChatMessage>,
+    incomingTimestampMs: Long,
+  ): List<ChatMessage> {
+    var changed = false
+    val updated = messages.map { msg ->
+      val isPrior = if (incomingTimestampMs > 0L && msg.timestampMs > 0L) {
+        msg.timestampMs <= incomingTimestampMs
+      } else {
+        true
+      }
+      if (isPrior && msg.isMine && !msg.isSystem && msg.status != MessageStatus.SEEN) {
         changed = true
         msg.copy(status = MessageStatus.SEEN)
       } else {

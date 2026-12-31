@@ -61,10 +61,16 @@ object YouTubeEmbedConfig {
     val startParam = if (startSeconds >= 1.0) "&start=${startSeconds.toLong()}" else ""
     val autoplayParam = if (autoplay) "&autoplay=1" else ""
     return if (useNocookie) {
-      "$host/embed/$videoId?enablejsapi=1&playsinline=1&controls=0&rel=0&origin=$ENCODED_ORIGIN$startParam$autoplayParam"
+      "$host/embed/$videoId?enablejsapi=1&playsinline=1&controls=0&rel=0&loop=0&origin=$ENCODED_ORIGIN$startParam$autoplayParam"
     } else {
-      "$host/embed/$videoId?enablejsapi=1&playsinline=1&controls=0&disablekb=1&fs=0&rel=0&iv_load_policy=3&modestbranding=1&origin=$ENCODED_ORIGIN$startParam$autoplayParam"
+      "$host/embed/$videoId?enablejsapi=1&playsinline=1&controls=0&disablekb=1&fs=0&rel=0&loop=0&iv_load_policy=3&modestbranding=1&origin=$ENCODED_ORIGIN$startParam$autoplayParam"
     }
+  }
+
+  /** Strict loadVideoById guard: only trigger load when videoId genuinely changes. */
+  fun shouldLoadVideo(currentlyLoadedVideoId: String, newVideoId: String): Boolean {
+    val safeNew = YouTubeUrlParser.extractVideoId(newVideoId) ?: return false
+    return safeNew != currentlyLoadedVideoId.trim()
   }
 }
 
@@ -143,9 +149,9 @@ class YouTubePlayerHandle {
   fun loadVideo(videoId: String, startSeconds: Double = 0.0, shouldPlay: Boolean = false) {
     val safeId = YouTubeUrlParser.extractVideoId(videoId) ?: return
     val clampedStart = startSeconds.coerceAtLeast(0.0)
-    if (loadedVideoId == safeId && isReady) {
-      // Never reload the same videoId unnecessarily!
-      if (clampedStart > 0.0 || shouldPlay) {
+    if (!YouTubeEmbedConfig.shouldLoadVideo(loadedVideoId, safeId)) {
+      // Never reload the same videoId (even during chat, zoom, theme, or pre-ready recompositions!)
+      if (isReady && (clampedStart > 0.0 || shouldPlay)) {
         lastShouldPlay = shouldPlay
         val js = "syncSeek($clampedStart, $shouldPlay)"
         webView?.post { webView?.evaluateJavascript(js, null) }
@@ -216,9 +222,17 @@ fun YouTubePlayerHost(
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
-        Lifecycle.Event.ON_RESUME -> handle.webView?.onResume()
+        Lifecycle.Event.ON_RESUME -> {
+          handle.webView?.onResume()
+          if (handle.lastShouldPlay) {
+            handle.webView?.evaluateJavascript("csStartPollIfPlaying()", null)
+          }
+        }
         Lifecycle.Event.ON_PAUSE -> {
-          if (!latestInPip) handle.webView?.onPause()
+          if (!latestInPip) {
+            handle.webView?.evaluateJavascript("csStopPoll()", null)
+            handle.webView?.onPause()
+          }
         }
         else -> Unit
       }
@@ -409,10 +423,10 @@ internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
           var autoParam = autoplay ? '&autoplay=1' : '';
           if (useNocookie) {
             return host + '/embed/' + encodeURIComponent(id) +
-              '?enablejsapi=1&playsinline=1&controls=0&rel=0&origin=' + ENCODED_ORIGIN + startParam + autoParam;
+              '?enablejsapi=1&playsinline=1&controls=0&rel=0&loop=0&origin=' + ENCODED_ORIGIN + startParam + autoParam;
           }
           return host + '/embed/' + encodeURIComponent(id) +
-            '?enablejsapi=1&playsinline=1&controls=0&disablekb=1&fs=0&rel=0&iv_load_policy=3&modestbranding=1&origin=' +
+            '?enablejsapi=1&playsinline=1&controls=0&disablekb=1&fs=0&rel=0&loop=0&iv_load_policy=3&modestbranding=1&origin=' +
             ENCODED_ORIGIN + startParam + autoParam;
         }
 
@@ -426,7 +440,6 @@ internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
               events: {
                 onReady: function() {
                   playerReady = true;
-                  startPollLoop();
                   try {
                     if (pendingStartSec > 0) {
                       syncSeek(pendingStartSec, pendingShouldPlay);
@@ -439,6 +452,11 @@ internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
                   } catch (_) {}
                 },
                 onStateChange: function(e) {
+                  if (e.data === 1) {
+                    startPollLoop();
+                  } else {
+                    csStopPoll();
+                  }
                   safeEmitState(e.data);
                 },
                 onError: function(e) {
@@ -559,6 +577,14 @@ internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
               safeEmitState(player.getPlayerState());
             } catch (_) {}
           }
+        }
+
+        function csStartPollIfPlaying() {
+          try {
+            if (playerReady && player && player.getPlayerState && player.getPlayerState() === 1) {
+              startPollLoop();
+            }
+          } catch (_) {}
         }
 
         function csStopPoll() {

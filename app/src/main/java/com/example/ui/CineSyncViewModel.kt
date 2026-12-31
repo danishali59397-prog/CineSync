@@ -334,7 +334,13 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _unreadChatCount = MutableStateFlow(0)
   val unreadChatCount: StateFlow<Int> = _unreadChatCount.asStateFlow()
   private val chatStateTracker = ChatStateTracker()
+  private val playbackPacketGuard = com.example.sync.PlaybackPacketGuard(
+    maxIds = 100,
+    maxStaleMs = SmartSyncBrain.MAX_STALE_PLAYBACK_PACKET_MS,
+  )
   private var isAppInForeground = true
+  private val _isAppInForegroundFlow = MutableStateFlow(true)
+  val isAppInForegroundFlow: StateFlow<Boolean> = _isAppInForegroundFlow.asStateFlow()
 
   // Strictly recycled pool of 8 reaction slots
   private val _reactions = MutableStateFlow(List(MAX_CONCURRENT_REACTIONS) { ReactionParticle() })
@@ -820,6 +826,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
   fun onChatForegroundChanged(inForeground: Boolean) {
     isAppInForeground = inForeground
+    _isAppInForegroundFlow.value = inForeground
     if (inForeground && isActivelyViewingChat()) {
       _unreadChatCount.value = chatStateTracker.resetUnread()
       maybeSendChatSeenForLatestPartner()
@@ -839,7 +846,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     val latestPartnerMsg = _chatMessages.value.lastOrNull { !it.isMine && !it.isSystem } ?: return
     if (chatStateTracker.shouldSendSeen(latestPartnerMsg.id, isActivelyViewingChat = true)) {
       chatStateTracker.markAckSent(latestPartnerMsg.id)
-      emitEvent(SyncEventType.CHAT_SEEN, messageId = latestPartnerMsg.id)
+      val seenAt = maxOf(System.currentTimeMillis(), latestPartnerMsg.timestampMs)
+      emitEvent(
+        SyncEventType.CHAT_SEEN,
+        sentAtMs = seenAt,
+        messageId = latestPartnerMsg.id,
+      )
     }
   }
 
@@ -1425,6 +1437,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     sparksTracker.clear()
     _highlightSparks.value = emptyList()
     smartSyncBrain.reset()
+    playbackPacketGuard.reset()
     _showDurationMismatchSlider.value = false
     _isInSyncPulse.value = true
     hasSentWebRtcOfferForCurrentPeer = false
@@ -1657,6 +1670,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         SyncEventType.SEEK,
         positionMs = pos,
         isPlaying = playing,
+        messageId = newEventId(),
         seq = presenceTracker.nextSeq(),
         executeAtMs = executeAt,
       )
@@ -1849,11 +1863,20 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     refreshTrackLists(p.currentTracks)
   }
 
-  fun sendChatMessage(text: String, isSpoiler: Boolean = false) {
+  fun sendChatMessage(text: String, isSpoiler: Boolean = false) =
+    sendChatReply(text = text, isSpoiler = isSpoiler, replyTo = null)
+
+  fun sendChatReply(text: String, isSpoiler: Boolean = false, replyTo: ChatMessage? = null) {
     val rawTrimmed = text.trim().take(280)
     if (rawTrimmed.isEmpty()) return
     val payload = SpoilerChatCodec.wrap(rawTrimmed, isSpoiler)
     val id = UUID.randomUUID().toString().take(8)
+    val replyId = replyTo?.id?.takeIf { it.isNotBlank() }
+    val replySender = replyTo?.let { if (it.isMine) displayName.value else it.senderName }?.take(40)
+    val replySnippet = replyTo?.let {
+      val clean = if (SpoilerChatCodec.isSpoiler(it.text)) "Spoiler message" else it.text
+      clean.trim().take(com.example.sync.SyncJson.MAX_REPLY_TEXT_LEN)
+    }
     val msg = ChatMessage(
       id = id,
       senderId = selfSenderId,
@@ -1861,11 +1884,23 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       text = payload,
       timestampMs = System.currentTimeMillis(),
       isMine = true,
+      replyToMsgId = replyId,
+      replyToSender = replySender,
+      replyToText = replySnippet,
     )
     appendChat(msg)
     recordHighlightSpark()
-    emitEvent(SyncEventType.CHAT, text = payload, messageId = id)
+    emitEvent(
+      SyncEventType.CHAT,
+      text = payload,
+      messageId = id,
+      replyToMsgId = replyId,
+      replyToSender = replySender,
+      replyToText = replySnippet,
+    )
   }
+
+  private fun newEventId(): String = UUID.randomUUID().toString().take(12)
 
   fun sendReaction(emoji: String) {
     _sessionReactionsCount.update { it + 1 }
@@ -2246,6 +2281,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
 
     if (emitToPartner && !s.isSolo) {
+      smartSyncBrain.markUserAction(now)
       val leadMs = smartSyncBrain.computeExecuteLeadMs(rtt)
       val executeAt = smartSyncBrain.computeExecuteAtMs(syncController.syncedNow(now), rtt)
       presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
@@ -2254,6 +2290,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         sentAtMs = executeAt,
         positionMs = posMs,
         isPlaying = true,
+        messageId = newEventId(),
         seq = presenceTracker.nextSeq(),
         executeAtMs = executeAt,
       )
@@ -2300,10 +2337,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
     _isPlaying.value = false
     if (emitToPartner && !s.isSolo) {
+      smartSyncBrain.markUserAction(System.currentTimeMillis())
       emitEvent(
         SyncEventType.PAUSE,
         positionMs = posMs,
         isPlaying = false,
+        messageId = newEventId(),
         seq = presenceTracker.nextSeq(),
       )
     }
@@ -2328,6 +2367,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       exoPlayer?.seekTo(safeTarget)
     }
     if (emitToPartner && !s.isSolo) {
+      smartSyncBrain.markUserAction(now)
       val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
       val executeAt = if (playing) smartSyncBrain.computeExecuteAtMs(syncController.syncedNow(now), rtt) else 0L
       emitEvent(
@@ -2335,6 +2375,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         sentAtMs = if (executeAt > 0L) executeAt else now,
         positionMs = safeTarget,
         isPlaying = playing,
+        messageId = newEventId(),
         seq = presenceTracker.nextSeq(),
         executeAtMs = executeAt,
       )
@@ -2584,7 +2625,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       while (isActive) {
         delay(2_500L)
         val s = _activeSession.value ?: break
-        if (s.watchMode == WatchMode.YOUTUBE) ytHandle.requestPoll()
+        // Battery/heat saver: only poll YouTube WebView when actively playing in foreground
+        if (s.watchMode == WatchMode.YOUTUBE && _isPlaying.value && isAppInForeground) {
+          ytHandle.requestPoll()
+        }
 
         val pos = currentPlaybackPositionMs()
         val dur = currentDurationMs()
@@ -2603,15 +2647,18 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
         hbTick++
         if (s.isHost) {
-          // Send lightweight HEARTBEAT every 5000ms
+          // Single-authority heartbeat: ONLY Host broadcasts every 5000ms, PAUSED when video is paused.
           if (hbTick >= 2) {
             hbTick = 0
-            emitEvent(
-              SyncEventType.HEARTBEAT,
-              positionMs = pos,
-              durationMs = dur,
-              isPlaying = _isPlaying.value,
-            )
+            if (_isPlaying.value) {
+              emitEvent(
+                SyncEventType.HEARTBEAT,
+                positionMs = pos,
+                durationMs = dur,
+                isPlaying = true,
+                messageId = newEventId(),
+              )
+            }
           }
         } else if (lastHostSentAtMs > 0L && _isPlaying.value && lastHostPlaying) {
           val nowMs = System.currentTimeMillis()
@@ -2620,12 +2667,13 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           val seeking = scheduledPlayJob?.isActive == true
           val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
           val compensatedHostPos = smartSyncBrain.compensatePosition(lastHostPosMs, rtt, true)
-          val expected = syncController.expectedLocalPosition(
+          val expected = SmartSyncBrain.projectHostPositionMs(
             hostPosMs = compensatedHostPos,
-            hostSentAtMs = lastHostSentAtMs,
-            hostIsPlaying = true,
-            localNowMs = nowMs,
-          )
+            sentAtMs = lastHostSentAtMs,
+            nowMs = nowMs,
+            clockOffsetMs = syncController.clockOffsetMs,
+            isPlaying = true,
+          ) + syncController.userSceneOffsetMs
           val drift = expected - pos
           val isYt = s.watchMode == WatchMode.YOUTUBE
           _isInSyncPulse.value = smartSyncBrain.isInSync(drift, isYt)
@@ -2660,7 +2708,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
                 applyPlaybackSpeed(SmartSyncBrain.SPEED_NORMAL)
               }
               _syncMetrics.update { it.copy(lastDriftMs = decision.driftMs) }
-              showTransientStatusPill("Synced ⚡")
               _isInSyncPulse.value = true
             }
           }
@@ -2829,6 +2876,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       SyncEventType.COUNTDOWN -> runCountdownLocally(event.countdownStartAtMs)
       SyncEventType.PLAY -> {
+        if (!playbackPacketGuard.shouldAccept(event.messageId, event.sentAtMs, now, syncController.clockOffsetMs)) return
         if (!presenceTracker.acceptRemotePlaybackCommand(event.senderId, event.seq)) return
         presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
         val anchorMs = if (event.executeAtMs > 0L) event.executeAtMs else event.sentAtMs
@@ -2857,6 +2905,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         applyLocalPlay(emitToPartner = false, posMs = expected, remoteExecuteAtMs = event.executeAtMs)
       }
       SyncEventType.PAUSE -> {
+        if (!playbackPacketGuard.shouldAccept(event.messageId, event.sentAtMs, now, syncController.clockOffsetMs)) return
         if (!presenceTracker.acceptRemotePlaybackCommand(event.senderId, event.seq)) return
         presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
         lastHostPosMs = event.positionMs
@@ -2866,6 +2915,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         applyLocalPause(emitToPartner = false)
       }
       SyncEventType.SEEK, SyncEventType.SKIP_INTRO -> {
+        if (!playbackPacketGuard.shouldAccept(event.messageId, event.sentAtMs, now, syncController.clockOffsetMs)) return
         if (!presenceTracker.acceptRemotePlaybackCommand(event.senderId, event.seq)) return
         presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
         val anchorMs = if (event.executeAtMs > 0L) event.executeAtMs else event.sentAtMs
@@ -2901,6 +2951,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         }
       }
       SyncEventType.CHAT -> {
+        // Implicit Seen Guarantee: any incoming partner message proves partner saw all prior own messages
+        _chatMessages.update { chatStateTracker.markPriorOwnSeenOnIncoming(it, event.sentAtMs) }
         val msg = ChatMessage(
           id = event.messageId.ifBlank { UUID.randomUUID().toString().take(8) },
           senderId = event.senderId,
@@ -2908,6 +2960,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           text = event.text,
           timestampMs = event.sentAtMs,
           isMine = false,
+          replyToMsgId = event.replyToMsgId,
+          replyToSender = event.replyToSender,
+          replyToText = event.replyToText,
         )
         appendChat(msg)
         recordHighlightSpark()
@@ -2923,8 +2978,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       SyncEventType.CHAT_SEEN -> {
         val seenId = event.messageId
-        if (seenId.isNotBlank()) {
-          _chatMessages.update { chatStateTracker.applySeenReceipt(it, seenId) }
+        if (seenId.isNotBlank() || event.sentAtMs > 0L) {
+          _chatMessages.update {
+            chatStateTracker.applySeenReceipt(it, seenId, seenAtMs = event.sentAtMs)
+          }
         }
       }
       SyncEventType.REACTION -> {
@@ -3027,6 +3084,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       SyncEventType.HEARTBEAT -> {
         if (!session.isHost) {
+          if (!playbackPacketGuard.shouldAccept(event.messageId, event.sentAtMs, now, syncController.clockOffsetMs)) return
           lastHostPosMs = event.positionMs
           lastHostSentAtMs = event.sentAtMs
           lastHostPlaying = event.isPlaying
@@ -3187,6 +3245,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     note: String = "",
     seq: Long = 0L,
     executeAtMs: Long = 0L,
+    replyToMsgId: String? = null,
+    replyToSender: String? = null,
+    replyToText: String? = null,
   ) {
     val s = _activeSession.value ?: return
     if (s.isSolo) return
@@ -3213,6 +3274,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         note = note,
         seq = seq,
         executeAtMs = executeAtMs,
+        replyToMsgId = replyToMsgId,
+        replyToSender = replyToSender,
+        replyToText = replyToText,
       ),
     )
   }

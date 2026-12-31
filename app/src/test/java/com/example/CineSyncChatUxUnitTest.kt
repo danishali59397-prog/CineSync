@@ -111,4 +111,54 @@ class CineSyncChatUxUnitTest {
     assertEquals("msg_abc1", decoded?.messageId)
     assertEquals(1_700_000_555L, decoded?.sentAtMs)
   }
+
+  @Test
+  fun chatStateTracker_marksPriorOwnSeenByTimestampAndImplicitPartnerReply() {
+    val tracker = ChatStateTracker()
+    val messages = listOf(
+      ChatMessage(id = "m1", senderId = "me", senderName = "Me", text = "One", timestampMs = 1_000L, isMine = true),
+      ChatMessage(id = "m2", senderId = "me", senderName = "Me", text = "Two", timestampMs = 2_000L, isMine = true),
+      ChatMessage(id = "m3", senderId = "me", senderName = "Me", text = "Three", timestampMs = 5_000L, isMine = true),
+    )
+
+    // CHAT_SEEN with seenAtMs=2500 marks m1 & m2 even when ID isn't matched
+    val afterTimeSeen = tracker.applySeenReceipt(messages, lastSeenMsgId = "", seenAtMs = 2_500L)
+    assertEquals(MessageStatus.SEEN, afterTimeSeen[0].status)
+    assertEquals(MessageStatus.SEEN, afterTimeSeen[1].status)
+    assertEquals(MessageStatus.SENT, afterTimeSeen[2].status)
+
+    // Implicit seen guarantee on ANY incoming partner message at timestamp 5_100
+    val afterIncoming = tracker.markPriorOwnSeenOnIncoming(afterTimeSeen, incomingTimestampMs = 5_100L)
+    assertEquals(MessageStatus.SEEN, afterIncoming[2].status)
+  }
+
+  @Test
+  fun syncJson_roundTripsReplyMetadataAndRemainsBackwardCompatible() {
+    val longSnippet = "x".repeat(200)
+    val event = SyncEvent(
+      type = SyncEventType.CHAT,
+      senderId = "u1",
+      senderName = "Aisha",
+      sentAtMs = 1_700_000_999L,
+      text = "Totally agree!",
+      messageId = "m_reply",
+      replyToMsgId = "m_orig",
+      replyToSender = "Kabir",
+      replyToText = longSnippet,
+    )
+    val encoded = SyncJson.encodeEvent(event)
+    val decoded = SyncJson.decodeEvent(encoded)
+    assertNotNull(decoded)
+    assertEquals("m_orig", decoded?.replyToMsgId)
+    assertEquals("Kabir", decoded?.replyToSender)
+    assertEquals(SyncJson.MAX_REPLY_TEXT_LEN, decoded?.replyToText?.length)
+
+    // Legacy CHAT packet without rid/rs/rt decodes cleanly with null reply fields
+    val legacyJson = """{"t":"CHAT","sid":"u2","sn":"Old","h":false,"at":1000,"pos":0,"dur":0,"pl":false,"rdy":false,"pol":"EVERYONE","wm":"YOUTUBE","mr":"","mt":"","tx":"Hi","mid":"m_old","ps":0,"po":0,"cd":0,"nt":"","sq":0}"""
+    val legacyDecoded = SyncJson.decodeEvent(legacyJson)
+    assertNotNull(legacyDecoded)
+    assertEquals(null, legacyDecoded?.replyToMsgId)
+    assertEquals(null, legacyDecoded?.replyToSender)
+    assertEquals(null, legacyDecoded?.replyToText)
+  }
 }
