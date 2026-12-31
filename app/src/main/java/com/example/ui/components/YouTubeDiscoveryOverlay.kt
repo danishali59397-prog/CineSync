@@ -426,11 +426,13 @@ private fun DiscoveryPanelContent(
   val smartLink = remember(queryField.text) { DiscoverySmartLink.detect(queryField.text) }
 
   var webBrowserExpanded by remember { mutableStateOf(false) }
+  var pendingWebUrl by remember { mutableStateOf("https://www.google.com") }
 
   Column(modifier = Modifier.fillMaxSize()) {
     if (activeTab == 2) {
       com.example.flagship.WebStreamSnifferSheet(
         visible = true,
+        initialUrl = pendingWebUrl,
         isExpanded = webBrowserExpanded,
         onToggleExpand = { webBrowserExpanded = !webBrowserExpanded },
         onPlayStream = { stream ->
@@ -491,6 +493,10 @@ private fun DiscoveryPanelContent(
                     YouTubeVideoItem(videoId = link.videoId, title = "YouTube (${link.videoId})"),
                   )
                   is DetectedSmartLink.DirectMediaLink -> onPlayDirectLink(link.url, link.label)
+                  is DetectedSmartLink.WebPageLink -> {
+                    pendingWebUrl = link.url
+                    activeTab = 2
+                  }
                   null -> runSearch(queryField.text)
                 }
               },
@@ -534,22 +540,30 @@ private fun DiscoveryPanelContent(
               YouTubeVideoItem(videoId = smartLink.videoId, title = "YouTube (${smartLink.videoId})"),
             )
             is DetectedSmartLink.DirectMediaLink -> onPlayDirectLink(smartLink.url, smartLink.label)
+            is DetectedSmartLink.WebPageLink -> onPlayDirectLink(smartLink.url, smartLink.host)
           }
         },
         onQueue = {
-          val item = when (smartLink) {
-            is DetectedSmartLink.YouTubeLink -> YouTubeVideoItem(
-              videoId = smartLink.videoId,
-              title = "YouTube (${smartLink.videoId})",
+          when (smartLink) {
+            is DetectedSmartLink.WebPageLink -> {
+              pendingWebUrl = smartLink.url
+              activeTab = 2
+            }
+            is DetectedSmartLink.YouTubeLink -> onAddToQueue(
+              YouTubeVideoItem(
+                videoId = smartLink.videoId,
+                title = "YouTube (${smartLink.videoId})",
+              ),
             )
-            is DetectedSmartLink.DirectMediaLink -> YouTubeVideoItem(
-              videoId = "",
-              title = smartLink.label,
-              sourceUrl = smartLink.url,
-              isDirectUrl = true,
+            is DetectedSmartLink.DirectMediaLink -> onAddToQueue(
+              YouTubeVideoItem(
+                videoId = "",
+                title = smartLink.label,
+                sourceUrl = smartLink.url,
+                isDirectUrl = true,
+              ),
             )
           }
-          onAddToQueue(item)
         },
       )
     }
@@ -811,6 +825,16 @@ private fun SmartLinkBanner(
   val label = when (link) {
     is DetectedSmartLink.YouTubeLink -> "YouTube link: ${link.videoId}"
     is DetectedSmartLink.DirectMediaLink -> "Direct stream: ${link.label}"
+    is DetectedSmartLink.WebPageLink -> "Website: ${link.host}"
+  }
+  val primaryLabel = when (link) {
+    is DetectedSmartLink.DirectMediaLink -> "⚡ Play"
+    is DetectedSmartLink.WebPageLink -> "🎬 Main"
+    is DetectedSmartLink.YouTubeLink -> "Play Link"
+  }
+  val secondaryLabel = when (link) {
+    is DetectedSmartLink.WebPageLink -> "🌐 Web Tab"
+    else -> "+ Queue"
   }
   Row(
     modifier = Modifier
@@ -833,7 +857,7 @@ private fun SmartLinkBanner(
       modifier = Modifier.weight(1f),
     )
     Text(
-      text = "Play Link",
+      text = primaryLabel,
       color = CinemaCoral,
       fontSize = 11.5.sp,
       fontWeight = FontWeight.SemiBold,
@@ -843,7 +867,7 @@ private fun SmartLinkBanner(
         .padding(horizontal = 6.dp, vertical = 2.dp),
     )
     Text(
-      text = "+ Queue",
+      text = secondaryLabel,
       color = Color(0xFFA5B4FC),
       fontSize = 11.5.sp,
       fontWeight = FontWeight.Medium,

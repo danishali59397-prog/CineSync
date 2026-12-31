@@ -53,7 +53,13 @@ object StreamSnifferFilter {
     val pathOnly = lower.substringBefore('?').substringBefore('#')
     if (IGNORED_EXTENSIONS.any { pathOnly.endsWith(it) }) return null
 
-    val isHls = pathOnly.endsWith(".m3u8") || lower.contains(".m3u8?")
+    val isHls = pathOnly.endsWith(".m3u8") ||
+      lower.contains(".m3u8?") ||
+      lower.contains("m3u8") ||
+      pathOnly.contains("/hls/") ||
+      pathOnly.contains("/master") ||
+      pathOnly.contains("/playlist") ||
+      pathOnly.contains("/manifest")
     val isMp4 = pathOnly.endsWith(".mp4") || lower.contains(".mp4?")
     val isMkv = pathOnly.endsWith(".mkv") || lower.contains(".mkv?")
     val isWebm = pathOnly.endsWith(".webm") || lower.contains(".webm?")

@@ -81,6 +81,10 @@ class YouTubeDiscoveryUnitTest {
     assertTrue(mp4 is DetectedSmartLink.DirectMediaLink)
     assertEquals("sample.mp4", (mp4 as DetectedSmartLink.DirectMediaLink).label)
 
+    val webPage = DiscoverySmartLink.detect("https://hdplay4u.net/watch/tt40919730")
+    assertTrue(webPage is DetectedSmartLink.WebPageLink)
+    assertEquals("hdplay4u.net", (webPage as DetectedSmartLink.WebPageLink).host)
+
     assertNull(DiscoverySmartLink.detect("hello world search"))
   }
 

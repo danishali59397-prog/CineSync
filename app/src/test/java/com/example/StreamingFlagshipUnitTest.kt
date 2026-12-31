@@ -31,6 +31,8 @@ class StreamingFlagshipUnitTest {
     assertEquals("Interstellar", hls.title)
 
     assertNotNull(StreamSnifferFilter.inspect("https://cdn.example.com/video.mp4"))
+    assertNotNull(StreamSnifferFilter.inspect("https://cdn.example.com/hls/720p/stream"))
+    assertNotNull(StreamSnifferFilter.inspect("https://cdn.example.com/api/master?id=42"))
     assertNull(StreamSnifferFilter.inspect("https://cdn.example.com/seg_001.ts"))
     assertNull(StreamSnifferFilter.inspect("https://doubleclick.net/ad.mp4"))
   }

@@ -166,6 +166,7 @@ data class SharedQueueItem(
 sealed class DetectedSmartLink {
   data class YouTubeLink(val videoId: String, val url: String) : DetectedSmartLink()
   data class DirectMediaLink(val url: String, val label: String) : DetectedSmartLink()
+  data class WebPageLink(val url: String, val host: String) : DetectedSmartLink()
 }
 
 object DiscoverySmartLink {
@@ -180,11 +181,16 @@ object DiscoverySmartLink {
       )
     }
     val lower = trimmed.lowercase()
-    val looksDirect = (lower.startsWith("https://") || lower.startsWith("http://")) &&
+    val isHttp = lower.startsWith("https://") || lower.startsWith("http://")
+    val looksDirect = isHttp &&
       (lower.contains(".mp4") || lower.contains(".m3u8") || lower.contains(".webm") || lower.contains(".mkv"))
     if (looksDirect && YouTubeUrlParser.isSafeDirectUrl(trimmed)) {
       val tail = trimmed.substringBefore('?').substringAfterLast('/').ifBlank { "Direct Stream" }
       return DetectedSmartLink.DirectMediaLink(url = trimmed, label = tail.take(48))
+    }
+    if (isHttp && YouTubeUrlParser.isSafeDirectUrl(trimmed)) {
+      val host = trimmed.substringAfter("://").substringBefore('/').substringBefore('?').ifBlank { "Website" }
+      return DetectedSmartLink.WebPageLink(url = trimmed, host = host.take(40))
     }
     return null
   }

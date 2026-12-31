@@ -108,6 +108,7 @@ internal fun resolveBrowserUrl(rawInput: String): String {
 @Composable
 fun WebStreamSnifferSheet(
   visible: Boolean,
+  initialUrl: String = DEFAULT_HOME_URL,
   isExpanded: Boolean = false,
   onToggleExpand: () -> Unit = {},
   onPlayStream: (DetectedStream) -> Unit,
@@ -116,14 +117,16 @@ fun WebStreamSnifferSheet(
 ) {
   if (!visible) return
 
-  var addressField by remember { mutableStateOf(TextFieldValue(DEFAULT_HOME_URL)) }
-  var currentPageUrl by remember { mutableStateOf(DEFAULT_HOME_URL) }
+  val startUrl = initialUrl.takeIf { it.isNotBlank() } ?: DEFAULT_HOME_URL
+  var addressField by remember(startUrl) { mutableStateOf(TextFieldValue(startUrl)) }
+  var currentPageUrl by remember(startUrl) { mutableStateOf(startUrl) }
   var currentPageTitle by remember { mutableStateOf("") }
   var loadProgress by remember { mutableIntStateOf(0) }
   var isPageLoading by remember { mutableStateOf(false) }
   var canGoBack by remember { mutableStateOf(false) }
   var canGoForward by remember { mutableStateOf(false) }
   var showStreamPicker by remember { mutableStateOf(false) }
+  var html5VideoActive by remember { mutableStateOf(false) }
 
   val detectedStreams = remember { mutableStateListOf<DetectedStream>() }
   var snifferWebView by remember { mutableStateOf<WebView?>(null) }
@@ -320,6 +323,18 @@ fun WebStreamSnifferSheet(
       }
 
       IconButton(
+        onClick = {
+          val pageUrl = currentPageUrl.ifBlank { startUrl }
+          val pageTitle = currentPageTitle.ifBlank { pageUrl.substringAfter("://").substringBefore('/') }
+          destroySnifferWebView()
+          onPlayStream(DetectedStream(url = pageUrl, isHls = false, referer = pageUrl, title = pageTitle))
+          onDismiss()
+        },
+        modifier = Modifier.size(30.dp),
+      ) {
+        Text("🎬", fontSize = 14.sp)
+      }
+      IconButton(
         onClick = onToggleExpand,
         modifier = Modifier.size(30.dp),
       ) {
@@ -469,8 +484,33 @@ fun WebStreamSnifferSheet(
               }
             }
 
+            addJavascriptInterface(
+              object {
+                @android.webkit.JavascriptInterface
+                fun onStreamDetected(url: String, title: String) {
+                  val cookie = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+                  val hit = StreamSnifferFilter.inspect(
+                    rawUrl = url,
+                    requestHeaders = mapOf("Referer" to currentPageUrl),
+                    pageUrl = currentPageUrl,
+                    pageTitle = title.ifBlank { currentPageTitle },
+                    cookie = cookie,
+                  )
+                  if (hit != null) {
+                    post { recordDetectedStream(hit) }
+                  }
+                }
+
+                @android.webkit.JavascriptInterface
+                fun onVideoActive() {
+                  post { html5VideoActive = true }
+                }
+              },
+              "CineSyncSniffer",
+            )
+
             snifferWebView = this
-            loadUrl(DEFAULT_HOME_URL)
+            loadUrl(startUrl)
           }
         },
         modifier = Modifier.fillMaxSize(),
