@@ -131,7 +131,7 @@ class YouTubeDiscoveryUnitTest {
     assertEquals(
       "tum hi ho",
       com.example.discovery.SongTitleDeduplicator.normalizeSongTitle(
-        "Tum Hi Ho - Slowed + Reverb | Lyrics Video",
+        "Tum Hi Ho {Bonus} - Slowed + Reverb | Lyrics Video",
       ),
     )
   }

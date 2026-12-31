@@ -25,7 +25,7 @@ data class YouTubeVideoItem(
  * Rejects the currently playing song, lyrics/slowed/re-upload duplicates, and short/spam clips.
  */
 object SongTitleDeduplicator {
-  private val BRACKET_CONTENT_REGEX = Regex("""\([^)]*\)|\[[^\]]*]|\{[^}]*}""")
+  private val BRACKET_CONTENT_REGEX = Regex("""\([^)]*\)|\[[^\]]*\]|\{[^}]*\}""")
   private val SPLIT_DELIM_REGEX = Regex("""[|\-–—:]""")
   private val NON_ALNUM_REGEX = Regex("""[^a-z0-9\s]+""")
   private val MULTI_SPACE_REGEX = Regex("""\s+""")
