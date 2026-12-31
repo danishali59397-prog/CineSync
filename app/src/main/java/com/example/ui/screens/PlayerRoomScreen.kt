@@ -2196,35 +2196,8 @@ fun PlayerRoomScreen(
         }
       }
 
-      if (showQuickTypeBar && !showChatDrawer && !session.isSolo && !cinemaFocusMode) {
-        Column(
-          modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          PartnerTypingPill(
-            partnerName = partnerName,
-            visible = partnerIsTyping,
-            isAppInForeground = isAppInForeground,
-          )
-          CinemaTypingBar(
-            quickReplies = customQuickReplies,
-            hasAudioPermission = hasAudioPermission,
-            onRequestAudioPermission = onRequestAudioPermission,
-            onSend = { text, sp ->
-              onSendSpoilerChat(text, sp)
-              showQuickTypeBar = false
-            },
-            onQuickReplyTap = { phrase -> onSendChat(phrase) },
-            onTypingChanged = onTypingChanged,
-            applyImePadding = true,
-            isFullscreenFloating = true,
-            showQuickReplies = false,
-          )
-        }
-      }
+      // In Fullscreen (Landscape), typing stays strictly inside the right-side ChatDrawerOverlay
+      // so the bottom seekbar, timestamps, Fit/Fill, and Exit Fullscreen controls are never blocked.
 
       if (!session.isSolo && !cinemaFocusMode) {
         ChatDrawerOverlay(
