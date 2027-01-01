@@ -6,6 +6,7 @@ enum class WatchMode(val label: String) {
   LOCAL("Local"),
   YOUTUBE("YouTube"),
   DIRECT_URL("Link"),
+  WEB_PAGE("Web"),
 }
 
 enum class TransportMode(val label: String) {

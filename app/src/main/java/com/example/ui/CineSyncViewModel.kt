@@ -1031,6 +1031,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       return
     }
     val eventId = UUID.randomUUID().toString().take(12)
+    val isWebPage = com.example.flagship.PlaybackSourceRouter.isHtmlWatchUrl(cleanUrl)
     changeVideoDedupGuard.markProcessed(eventId)
     applySyncedVideoChange(
       isYouTube = false,
@@ -1042,7 +1043,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     if (!s.isSolo) {
       emitEvent(
         SyncEventType.CHANGE_VIDEO,
-        watchMode = WatchMode.DIRECT_URL,
+        watchMode = if (isWebPage) WatchMode.WEB_PAGE else WatchMode.DIRECT_URL,
         mediaRef = cleanUrl,
         mediaTitle = cleanTitle,
         text = cleanUrl,
@@ -1118,8 +1119,13 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _natBlocked.value = false
     httpMovieServer.stop()
     webrtcHandle.release()
+    val isWebPage = !isYouTube && com.example.flagship.PlaybackSourceRouter.isHtmlWatchUrl(mediaRef)
     val updated = s.copy(
-      watchMode = if (isYouTube) WatchMode.YOUTUBE else WatchMode.DIRECT_URL,
+      watchMode = when {
+        isYouTube -> WatchMode.YOUTUBE
+        isWebPage -> WatchMode.WEB_PAGE
+        else -> WatchMode.DIRECT_URL
+      },
       hostStreamMode = HostStreamMode.SYNC_ONLY,
       mediaRef = mediaRef,
       mediaTitle = cleanTitle,
@@ -1129,6 +1135,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     lastHostPosMs = 0L
     lastHostSentAtMs = 0L
     if (isYouTube) {
+      fallbackWebPageUrl = ""
       releaseExoPlayer()
       _ytPositionMs.value = 0L
       _ytDurationMs.value = 0L
@@ -1136,6 +1143,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       pendingPlayOnReady = shouldAutoPlay
       // Reuse the single persistent WebView via loadVideoById (never recreate WebView or reconnect emqx)
       ytHandle.loadVideo(mediaRef, 0.0, shouldPlay = shouldAutoPlay)
+    } else if (isWebPage) {
+      // Never pass an HTML watch page (e.g. https://hdplay4u.net/watch/...) to ExoPlayer
+      fallbackWebPageUrl = mediaRef
+      releaseExoPlayer()
+      showTransientStatusPill("Web Player mode: $cleanTitle")
     } else {
       prepareMediaPlayer(updated)
     }
@@ -2439,7 +2451,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       override fun onPlayerError(error: PlaybackException) {
         Log.e(TAG, "ExoPlayer error: ${error.message}")
         if (com.example.flagship.PlaybackSourceRouter.shouldFallbackToWebPage(error.errorCode, fallbackWebPageUrl)) {
+          val fallback = fallbackWebPageUrl
           releaseExoPlayer()
+          _activeSession.value = _activeSession.value?.copy(
+            watchMode = WatchMode.WEB_PAGE,
+            mediaRef = fallback,
+          )
           showTransientStatusPill("Switched to Web Player mode")
           return
         }
@@ -2847,6 +2864,18 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       .coerceAtLeast(0L)
 
     when (event.watchMode) {
+      WatchMode.WEB_PAGE -> {
+        if (event.mediaRef.isNotBlank()) {
+          fallbackWebPageUrl = event.mediaRef
+          releaseExoPlayer()
+          _activeSession.value = session.copy(
+            watchMode = WatchMode.WEB_PAGE,
+            mediaRef = event.mediaRef,
+            mediaTitle = event.mediaTitle.ifBlank { session.mediaTitle },
+            controlPolicy = event.controlPolicy,
+          )
+        }
+      }
       WatchMode.YOUTUBE, WatchMode.DIRECT_URL -> {
         if (event.mediaRef.isNotBlank()) {
           val needsLoad = session.watchMode != event.watchMode || session.mediaRef != event.mediaRef

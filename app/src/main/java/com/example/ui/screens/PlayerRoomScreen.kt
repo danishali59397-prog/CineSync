@@ -640,7 +640,12 @@ fun PlayerRoomScreen(
                 .fillMaxSize()
                 .then(videoScaleModifier),
             )
-          } else if (session.watchMode != WatchMode.YOUTUBE && exoPlayer != null && session.mediaRef.isNotBlank()) {
+          } else if (session.watchMode == WatchMode.WEB_PAGE && session.mediaRef.isNotBlank()) {
+            com.example.flagship.MainWebPagePlayer(
+              url = session.mediaRef,
+              modifier = Modifier.fillMaxSize(),
+            )
+          } else if (session.watchMode != WatchMode.YOUTUBE && session.watchMode != WatchMode.WEB_PAGE && exoPlayer != null && session.mediaRef.isNotBlank()) {
             ExoSurfaceViewWithSubtitles(
               player = exoPlayer,
               subtitleStyle = subtitleStyle,

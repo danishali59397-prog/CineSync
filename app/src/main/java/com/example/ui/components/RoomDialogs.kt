@@ -149,6 +149,7 @@ fun RoomSetupDialog(
                 WatchMode.LOCAL -> Icons.Rounded.Movie
                 WatchMode.YOUTUBE -> Icons.Rounded.PlayCircle
                 WatchMode.DIRECT_URL -> Icons.Rounded.Link
+                WatchMode.WEB_PAGE -> Icons.Rounded.Link
               }
               Icon(icon, contentDescription = null)
             },
@@ -163,6 +164,7 @@ fun RoomSetupDialog(
 
       // Media Source Input
       when (watchMode) {
+        WatchMode.WEB_PAGE -> Unit
         WatchMode.LOCAL -> {
           OutlinedButton(
             onClick = onPickLocalMovie,
@@ -436,12 +438,12 @@ fun RoomSetupDialog(
           val resolvedRef = when (watchMode) {
             WatchMode.LOCAL -> pickedMovieUri
             WatchMode.YOUTUBE -> YouTubeUrlParser.extractVideoId(linkInput).orEmpty()
-            WatchMode.DIRECT_URL -> linkInput.trim()
+            WatchMode.DIRECT_URL, WatchMode.WEB_PAGE -> linkInput.trim()
           }
           val resolvedTitle = when (watchMode) {
             WatchMode.LOCAL -> pickedMovieTitle.ifBlank { "Local Movie" }
             WatchMode.YOUTUBE -> "YouTube ($resolvedRef)"
-            WatchMode.DIRECT_URL -> linkInput.substringAfterLast('/').substringBefore('?').ifBlank { "Direct Stream" }
+            WatchMode.DIRECT_URL, WatchMode.WEB_PAGE -> linkInput.substringAfterLast('/').substringBefore('?').ifBlank { "Web Stream" }
           }
 
           if (!isJoin || resolvedRef.isNotBlank() || watchMode != WatchMode.LOCAL) {
