@@ -174,4 +174,46 @@ class StreamingFlagshipUnitTest {
     assertTrue(!retry.shouldRetry(hasVideoPayload = false))
     assertTrue(!retry.shouldRetry(hasVideoPayload = true))
   }
+
+  @Test
+  fun flagshipSyncChatAndReactions_workDeterministically() {
+    // Two-tier drift correction
+    assertTrue(com.example.flagship.TwoTierDriftSync.evaluate(10_000L, 10_200L) is com.example.flagship.DriftAction.None)
+    val catchUp = com.example.flagship.TwoTierDriftSync.evaluate(10_000L, 10_800L)
+    assertEquals(1.06f, (catchUp as com.example.flagship.DriftAction.SoftRate).rate, 0.001f)
+    val slowDown = com.example.flagship.TwoTierDriftSync.evaluate(10_800L, 10_000L)
+    assertEquals(0.94f, (slowDown as com.example.flagship.DriftAction.SoftRate).rate, 0.001f)
+    val restore = com.example.flagship.TwoTierDriftSync.evaluate(10_000L, 10_050L, currentlySoftSyncing = true)
+    assertEquals(1.0f, (restore as com.example.flagship.DriftAction.SoftRate).rate, 0.001f)
+    val hard = com.example.flagship.TwoTierDriftSync.evaluate(10_000L, 12_500L)
+    assertEquals(12_500L, (hard as com.example.flagship.DriftAction.HardSeek).targetPosMs)
+
+    // Rapid ±10s seek coalescer
+    val coalescer = com.example.flagship.RapidSeekCoalescer()
+    assertEquals(20_000L, coalescer.registerTap(10_000L, 10_000L))
+    assertEquals(30_000L, coalescer.registerTap(20_000L, 10_000L))
+    assertEquals(40_000L, coalescer.registerTap(30_000L, 10_000L))
+    val flushed = coalescer.flush()
+    assertNotNull(flushed)
+    assertEquals(40_000L, flushed!!.first)
+    assertEquals(1L, flushed.second)
+    assertNull(coalescer.flush())
+
+    // Clickable chat timestamps
+    val matches = com.example.flagship.ChatTimestampParser.findAll("Watch 12:45 and 1:05:20!")
+    assertEquals(2, matches.size)
+    assertEquals(765_000L, matches[0].positionMs)
+    assertEquals(3_920_000L, matches[1].positionMs)
+
+    // Jumbo emoji detector
+    assertTrue(com.example.flagship.JumboEmojiDetector.isJumboEmojiOnly("❤️"))
+    assertTrue(com.example.flagship.JumboEmojiDetector.isJumboEmojiOnly("😂🔥👍"))
+    assertTrue(!com.example.flagship.JumboEmojiDetector.isJumboEmojiOnly("😂🔥👍❤️"))
+    assertTrue(!com.example.flagship.JumboEmojiDetector.isJumboEmojiOnly("Nice 😂"))
+
+    // Floating reaction cap (max 12)
+    var list = emptyList<Int>()
+    repeat(20) { list = com.example.flagship.FloatingReactionCap.addCapped(list, it) }
+    assertEquals(12, list.size)
+  }
 }

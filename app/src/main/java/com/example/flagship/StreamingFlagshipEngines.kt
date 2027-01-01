@@ -455,3 +455,120 @@ class RoomStateRetryController(
 
   fun attemptCount(): Int = attempts
 }
+
+/**
+ * Smart two-tier drift correction (zero buffering stutter):
+ * - Drift < 350ms -> NONE (silky smooth)
+ * - Drift 350ms..1500ms -> SOFT_RATE(1.06f if behind, 0.94f if ahead), restores 1.0f when < 150ms
+ * - Drift > 1500ms -> HARD_SEEK(expectedPosMs)
+ */
+sealed class DriftAction {
+  data object None : DriftAction()
+  data class SoftRate(val rate: Float) : DriftAction()
+  data class HardSeek(val targetPosMs: Long) : DriftAction()
+}
+
+object TwoTierDriftSync {
+  const val SOFT_SYNC_MIN_MS = 350L
+  const val SOFT_SYNC_MAX_MS = 1_500L
+  const val SOFT_RESTORE_MS = 150L
+  const val CATCH_UP_RATE = 1.06f
+  const val SLOW_DOWN_RATE = 0.94f
+
+  fun evaluate(
+    localPosMs: Long,
+    expectedPosMs: Long,
+    currentlySoftSyncing: Boolean = false,
+  ): DriftAction {
+    val diff = expectedPosMs - localPosMs // positive = local is behind
+    val absDiff = kotlin.math.abs(diff)
+    return when {
+      absDiff > SOFT_SYNC_MAX_MS -> DriftAction.HardSeek(expectedPosMs.coerceAtLeast(0L))
+      absDiff in SOFT_SYNC_MIN_MS..SOFT_SYNC_MAX_MS -> {
+        DriftAction.SoftRate(if (diff > 0L) CATCH_UP_RATE else SLOW_DOWN_RATE)
+      }
+      currentlySoftSyncing && absDiff < SOFT_RESTORE_MS -> DriftAction.SoftRate(1.0f)
+      else -> DriftAction.None
+    }
+  }
+}
+
+/**
+ * Coalesces rapid -10s / +10s taps into a single synced seek event after a 250ms debounce.
+ */
+class RapidSeekCoalescer(val debounceMs: Long = 250L) {
+  private var accumulatedDeltaMs: Long = 0L
+  private var syncVersion: Long = 0L
+  private var basePosMs: Long = 0L
+
+  fun registerTap(currentPosMs: Long, deltaMs: Long): Long {
+    if (accumulatedDeltaMs == 0L) {
+      basePosMs = currentPosMs.coerceAtLeast(0L)
+    }
+    accumulatedDeltaMs += deltaMs
+    return (basePosMs + accumulatedDeltaMs).coerceAtLeast(0L)
+  }
+
+  fun pendingDeltaMs(): Long = accumulatedDeltaMs
+
+  fun flush(): Pair<Long, Long>? {
+    if (accumulatedDeltaMs == 0L) return null
+    val target = (basePosMs + accumulatedDeltaMs).coerceAtLeast(0L)
+    accumulatedDeltaMs = 0L
+    syncVersion++
+    return target to syncVersion
+  }
+}
+
+/**
+ * Detects clickable timestamps in chat messages (e.g. "12:45" or "1:05:20").
+ */
+object ChatTimestampParser {
+  private val TIMESTAMP_REGEX = Regex("""\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b""")
+
+  data class Match(val label: String, val positionMs: Long, val range: IntRange)
+
+  fun findAll(text: String): List<Match> {
+    if (text.isBlank()) return emptyList()
+    return TIMESTAMP_REGEX.findAll(text).mapNotNull { m ->
+      val h = m.groupValues[1].toLongOrNull() ?: 0L
+      val min = m.groupValues[2].toLongOrNull() ?: return@mapNotNull null
+      val sec = m.groupValues[3].toLongOrNull() ?: return@mapNotNull null
+      if (min >= 60L || sec >= 60L) return@mapNotNull null
+      val ms = (h * 3_600L + min * 60L + sec) * 1_000L
+      Match(label = m.value, positionMs = ms, range = m.range)
+    }.toList()
+  }
+}
+
+/**
+ * Detects messages containing strictly 1..3 emojis so chat can render them jumbo (38sp-44sp).
+ */
+object JumboEmojiDetector {
+  fun isJumboEmojiOnly(text: String): Boolean {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return false
+    var emojiCount = 0
+    var i = 0
+    while (i < trimmed.length) {
+      val cp = trimmed.codePointAt(i)
+      val charCount = Character.charCount(cp)
+      when {
+        cp == 0x200D || cp == 0xFE0F || Character.isWhitespace(cp) -> Unit
+        cp in 0x1F300..0x1FAFF || cp in 0x2600..0x27BF || cp in 0x1F1E6..0x1F1FF -> emojiCount++
+        else -> return false
+      }
+      i += charCount
+    }
+    return emojiCount in 1..3
+  }
+}
+
+object FloatingReactionCap {
+  const val MAX_PARTICLES = 12
+
+  fun <T> addCapped(current: List<T>, item: T): List<T> {
+    val next = current + item
+    return if (next.size > MAX_PARTICLES) next.takeLast(MAX_PARTICLES) else next
+  }
+}
