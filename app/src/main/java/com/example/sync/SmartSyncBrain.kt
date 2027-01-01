@@ -13,17 +13,17 @@ import kotlin.math.abs
  * Self-healing Smart Sync Brain (pure-JVM testable):
  * - Rolling RTT calibration using a trimmed mean / median of the last 5 SYNC_PING / SYNC_PONG samples
  *   so single 4G/5G jitter spikes never skew sync timing.
- * - Synchronized start timestamp lead time capped to [200ms, 900ms]:
- *     executeLeadMs = max(200, min(900, rollingRttMs / 2 + 150))
+ * - Synchronized start timestamp lead time capped to [200ms, 850ms]:
+ *     executeLeadMs = max(200, min(850, rollingRttMs / 2 + 140))
  * - Zero-stutter micro-drift smoothing:
  *     * ExoPlayer:
  *         - |drift| < 180ms       -> Hold steady (1.00x)
- *         - 180ms .. 1100ms       -> Gentle pitch-preserving speed nudge (1.04x / 0.96x)
+ *         - 180ms .. 1500ms       -> Gentle pitch-preserving speed nudge (1.04x / 0.96x)
  *                                    until |drift| < 100ms hysteresis release
- *         - |drift| > 1100ms      -> Single clean seek + "Synced ⚡" pill
+ *         - |drift| > 1500ms      -> Single clean seek + "Synced ⚡" pill
  *     * YouTube IFrame:
  *         - NEVER uses setPlaybackRate nudging.
- *         - Only hard-seeks when |drift| > 1100ms AND >= 7000ms have elapsed since the last seek/scrub/join.
+ *         - Only hard-seeks when |drift| > 1800ms across 2 consecutive ticks AND >= 10000ms cooldown.
  * - Duration mismatch detector (> 8s triggers Sync Offset Slider).
  * - Exponential network-switch reconnect backoff (1s -> 2s -> 4s -> 8s).
  */
@@ -115,8 +115,8 @@ class SmartSyncBrain {
     val absDrift = abs(drift)
 
     if (isYouTube) {
-      // Strictly never speed-nudge YouTube IFrame; require > 3000ms across 2 consecutive ticks,
-      // >= 15000ms cooldown, and >= 2500ms after any user action.
+      // Strictly never speed-nudge YouTube IFrame; require > 1800ms across 2 consecutive ticks,
+      // >= 10000ms cooldown, and >= 2000ms after any user action.
       isNudgingSpeed = false
       val userGuardOk = nowMs <= 0L || lastUserActionAtMs <= 0L || (nowMs - lastUserActionAtMs) >= USER_ACTION_SUPPRESS_MS
       val cooldownOk = nowMs <= 0L || lastYouTubeSeekAtMs <= 0L || (nowMs - lastYouTubeSeekAtMs) >= YT_SEEK_COOLDOWN_MS
@@ -170,15 +170,15 @@ class SmartSyncBrain {
   companion object {
     const val SYNC_PING_INTERVAL_MS = 12_000L
     const val MIN_EXECUTE_LEAD_MS = 200L
-    const val MAX_EXECUTE_LEAD_MS = 900L
-    const val EXECUTE_LEAD_PADDING_MS = 150L
+    const val MAX_EXECUTE_LEAD_MS = 850L
+    const val EXECUTE_LEAD_PADDING_MS = 140L
     const val EXO_DEADZONE_MS = 180L
     const val EXO_SPEED_RELEASE_MS = 100L
-    const val EXO_HARD_SEEK_MS = 1_100L
-    const val YT_HARD_SEEK_MS = 3_000L
-    const val YT_SEEK_COOLDOWN_MS = 15_000L
+    const val EXO_HARD_SEEK_MS = 1_500L
+    const val YT_HARD_SEEK_MS = 1_800L
+    const val YT_SEEK_COOLDOWN_MS = 10_000L
     const val YT_CONSECUTIVE_DRIFT_TICKS_REQUIRED = 2
-    const val USER_ACTION_SUPPRESS_MS = 2_500L
+    const val USER_ACTION_SUPPRESS_MS = 2_000L
     const val MAX_STALE_PLAYBACK_PACKET_MS = 5_000L
     const val SPEED_CATCH_UP = 1.04f
     const val SPEED_SLOW_DOWN = 0.96f
@@ -199,7 +199,7 @@ class SmartSyncBrain {
       return (hostPosMs + elapsed).coerceAtLeast(0L)
     }
 
-    /** Computes max(200, min(900, rttMs / 2 + 150)) so mobile data lag spikes never freeze start. */
+    /** Computes max(200, min(850, rttMs / 2 + 140)) so mobile data lag spikes never freeze start. */
     fun computeExecuteLeadMs(rttMs: Long): Long =
       (rttMs.coerceAtLeast(0L) / 2L + EXECUTE_LEAD_PADDING_MS)
         .coerceIn(MIN_EXECUTE_LEAD_MS, MAX_EXECUTE_LEAD_MS)

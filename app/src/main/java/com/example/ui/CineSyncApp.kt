@@ -901,6 +901,14 @@ private fun PlayerRoomRoute(
   val soundboardCooldownSec by viewModel.soundboardCooldownSec.collectAsStateWithLifecycle()
   val isInSyncPulse by viewModel.isInSyncPulse.collectAsStateWithLifecycle()
   val showDurationMismatchSlider by viewModel.showDurationMismatchSlider.collectAsStateWithLifecycle()
+  val sharedQueue by viewModel.sharedQueue.collectAsStateWithLifecycle()
+  val pinnedMessageId by viewModel.pinnedMessageId.collectAsStateWithLifecycle()
+  val myMood by viewModel.myMood.collectAsStateWithLifecycle()
+  val partnerLiveMood by viewModel.partnerLiveMood.collectAsStateWithLifecycle()
+  val cinemaFloatMessage by viewModel.cinemaFloatMessage.collectAsStateWithLifecycle()
+  val syncPulseActive by viewModel.syncPulseActive.collectAsStateWithLifecycle()
+  val myLiveStarRating by viewModel.myLiveStarRating.collectAsStateWithLifecycle()
+  val partnerStarRating by viewModel.partnerRating.collectAsStateWithLifecycle()
 
   PlayerRoomScreen(
     session = session,
@@ -1069,6 +1077,32 @@ private fun PlayerRoomRoute(
     onForceResync = viewModel::forceResyncNow,
     onSceneOffsetChange = viewModel::setSceneOffsetMs,
     onSelectStreamQuality = viewModel::setStreamQuality,
+    sharedQueue = sharedQueue,
+    onPlayDiscoveredVideo = { item -> viewModel.switchToDiscoveredVideo(item, fromRemote = false) },
+    onQueueDiscoveredVideo = viewModel::addVideoToSharedQueue,
+    onRemoveQueuedVideo = viewModel::removeFromSharedQueue,
+    onSyncWebPage = viewModel::syncWebPage,
+    onPlayDirectStream = viewModel::playDirectStreamUrl,
+    pinnedMessageId = pinnedMessageId,
+    myMood = myMood,
+    partnerLiveMood = partnerLiveMood,
+    cinemaFloatMessage = cinemaFloatMessage,
+    syncPulseActive = syncPulseActive,
+    myStarRating = myLiveStarRating,
+    partnerStarRating = partnerStarRating,
+    onPinMessage = viewModel::pinChatMessage,
+    onEditMessage = viewModel::editChatMessage,
+    onUnsendMessage = viewModel::unsendChatMessage,
+    onSendWithEffect = { text, sp, replyTo, effect ->
+      viewModel.sendChatReply(text, isSpoiler = sp, replyTo = replyTo, effect = effect)
+    },
+    onSendDoodle = viewModel::sendDoodleSticker,
+    onSelectMood = viewModel::setUserMood,
+    onSendSyncPulse = viewModel::sendSyncPulse,
+    onSubmitLiveRating = viewModel::submitLiveStarRating,
+    onQuickProChipTap = viewModel::handleQuickProChip,
+    onGetCurrentPositionMs = viewModel::getCurrentPlaybackPositionMs,
+    onDismissCinemaFloat = viewModel::dismissCinemaFloat,
   )
 }
 

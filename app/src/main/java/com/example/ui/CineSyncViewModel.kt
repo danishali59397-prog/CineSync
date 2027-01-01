@@ -23,10 +23,6 @@ import com.example.CineSyncApplication
 import com.example.cinema.CinemaHaptics
 import com.example.cinema.CinemaSleepTimer
 import com.example.cinema.ClarityRewindState
-import com.example.discovery.ChangeVideoDedupGuard
-import com.example.discovery.SharedQueueItem
-import com.example.discovery.SharedQueueReducer
-import com.example.discovery.YouTubeVideoItem
 import com.example.cinema.IntermissionState
 import com.example.cinema.LivePoll
 import com.example.cinema.MemoryCardRenderer
@@ -54,10 +50,17 @@ import com.example.model.ChatStateTracker
 import com.example.model.ChatTypingThrottler
 import com.example.model.ConnectionState
 import com.example.model.ControlPolicy
+import com.example.model.LiveMood
+import com.example.model.MessageEffect
+import com.example.model.ProChatReducer
+import com.example.model.ProChatWireCodec
+import com.example.model.ProQuickChip
 import com.example.model.ReactionParticle
 import com.example.model.RecentRoom
 import com.example.model.RelayDiagnostics
 import com.example.model.RoomSession
+import com.example.model.SharedQueueItem
+import com.example.model.SharedRoomQueueReducer
 import com.example.model.SubtitleConfig
 import com.example.model.SyncEvent
 import com.example.model.SyncEventType
@@ -215,10 +218,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val youtubeErrorInfo: StateFlow<SmartMediaBrain.YouTubeErrorInfo?> = _youtubeErrorInfo.asStateFlow()
   private val _showChangeVideoDialog = MutableStateFlow(false)
   val showChangeVideoDialog: StateFlow<Boolean> = _showChangeVideoDialog.asStateFlow()
-  private val _sharedQueue = MutableStateFlow<List<SharedQueueItem>>(emptyList())
-  val sharedQueue: StateFlow<List<SharedQueueItem>> = _sharedQueue.asStateFlow()
-  private val changeVideoDedupGuard = ChangeVideoDedupGuard()
-  private var fallbackWebPageUrl: String = ""
   private val _activeStreamQuality = MutableStateFlow(StreamQualityPreset.SMOOTH_480P)
   val activeStreamQuality: StateFlow<StreamQualityPreset> = _activeStreamQuality.asStateFlow()
   private val _showDurationMismatchSlider = MutableStateFlow(false)
@@ -363,6 +362,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     maxIds = 100,
     maxStaleMs = SmartSyncBrain.MAX_STALE_PLAYBACK_PACKET_MS,
   )
+  private val changeVideoGuard = com.example.sync.PlaybackPacketGuard(
+    maxIds = 100,
+    maxStaleMs = 60_000L,
+  )
+  private val _sharedQueue = MutableStateFlow<List<SharedQueueItem>>(emptyList())
+  val sharedQueue: StateFlow<List<SharedQueueItem>> = _sharedQueue.asStateFlow()
   private var isAppInForeground = true
   private val _isAppInForegroundFlow = MutableStateFlow(true)
   val isAppInForegroundFlow: StateFlow<Boolean> = _isAppInForegroundFlow.asStateFlow()
@@ -423,6 +428,21 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val partnerMood: StateFlow<MovieMood?> = _partnerMood.asStateFlow()
   private val _partnerRatingNote = MutableStateFlow("")
   val partnerRatingNote: StateFlow<String> = _partnerRatingNote.asStateFlow()
+
+  private val _pinnedMessageId = MutableStateFlow<String?>(null)
+  val pinnedMessageId: StateFlow<String?> = _pinnedMessageId.asStateFlow()
+  private val _myMood = MutableStateFlow<LiveMood?>(null)
+  val myMood: StateFlow<LiveMood?> = _myMood.asStateFlow()
+  private val _partnerLiveMood = MutableStateFlow<LiveMood?>(null)
+  val partnerLiveMood: StateFlow<LiveMood?> = _partnerLiveMood.asStateFlow()
+  private val _cinemaFloatMessage = MutableStateFlow<ChatMessage?>(null)
+  val cinemaFloatMessage: StateFlow<ChatMessage?> = _cinemaFloatMessage.asStateFlow()
+  private var cinemaFloatJob: Job? = null
+  private val _syncPulseActive = MutableStateFlow(false)
+  val syncPulseActive: StateFlow<Boolean> = _syncPulseActive.asStateFlow()
+  private var syncPulseJob: Job? = null
+  private val _myLiveStarRating = MutableStateFlow(0)
+  val myLiveStarRating: StateFlow<Int> = _myLiveStarRating.asStateFlow()
 
   var exoPlayer: ExoPlayer? = null
     private set
@@ -973,185 +993,139 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     showTransientStatusPill("Loaded: $title")
   }
 
-  fun playDiscoveryVideo(item: YouTubeVideoItem) {
+  fun switchToDiscoveredVideo(item: SharedQueueItem, fromRemote: Boolean = false, senderLabel: String = "") {
     val s = _activeSession.value ?: return
-    if (item.isDirectUrl) {
-      playDiscoveryDirectLink(item.sourceUrl, item.title)
+    if (!fromRemote && !s.isHost && s.controlPolicy == ControlPolicy.HOST_ONLY) {
+      addVideoToSharedQueue(item)
+      showTransientStatusPill("Host only — added to Up Next")
       return
     }
-    if (s.controlPolicy == ControlPolicy.HOST_ONLY && !s.isHost) {
-      addToSharedQueue(item)
-      addSystemMessage("💡 ${displayName.value.ifBlank { "You" }} suggested \"${item.title.ifBlank { item.videoId }}\" (added to Up Next)")
-      showTransientStatusPill("Host Only — added to Up Next")
-      return
-    }
-    val eventId = UUID.randomUUID().toString().take(12)
-    val cleanTitle = item.title.trim().ifBlank { "YouTube (${item.videoId})" }
-    changeVideoDedupGuard.markProcessed(eventId)
-    applySyncedVideoChange(
-      isYouTube = true,
-      mediaRef = item.videoId,
-      title = cleanTitle,
-      senderName = displayName.value.ifBlank { "You" },
-      shouldAutoPlay = true,
-    )
-    if (!s.isSolo) {
-      emitEvent(
-        SyncEventType.CHANGE_VIDEO,
-        watchMode = WatchMode.YOUTUBE,
-        mediaRef = item.videoId,
-        mediaTitle = cleanTitle,
-        text = item.sourceUrl,
-        messageId = eventId,
-      )
-    }
-  }
-
-  fun playDiscoveryDirectLink(url: String, title: String) {
-    val s = _activeSession.value ?: return
-    val cleanUrl = url.trim()
-    if (cleanUrl.isBlank()) return
-    val cleanTitle = title.trim().ifBlank { "Direct Stream" }
-    if (s.controlPolicy == ControlPolicy.HOST_ONLY && !s.isHost) {
-      val qItem = SharedQueueItem(
-        id = UUID.randomUUID().toString().take(10),
-        videoId = "",
-        title = cleanTitle,
-        sourceUrl = cleanUrl,
-        addedBy = displayName.value.ifBlank { "You" },
-        isDirectUrl = true,
-      )
-      val next = SharedQueueReducer.addItem(_sharedQueue.value, qItem)
-      if (next != _sharedQueue.value) {
-        _sharedQueue.value = next
-        if (!s.isSolo) emitQueueSync(next)
-      }
-      addSystemMessage("💡 ${displayName.value.ifBlank { "You" }} suggested \"$cleanTitle\" (added to Up Next)")
-      showTransientStatusPill("Host Only — added to Up Next")
-      return
-    }
-    val eventId = UUID.randomUUID().toString().take(12)
-    val isWebPage = com.example.flagship.PlaybackSourceRouter.isHtmlWatchUrl(cleanUrl)
-    changeVideoDedupGuard.markProcessed(eventId)
-    applySyncedVideoChange(
-      isYouTube = false,
-      mediaRef = cleanUrl,
-      title = cleanTitle,
-      senderName = displayName.value.ifBlank { "You" },
-      shouldAutoPlay = true,
-    )
-    if (!s.isSolo) {
-      emitEvent(
-        SyncEventType.CHANGE_VIDEO,
-        watchMode = if (isWebPage) WatchMode.WEB_PAGE else WatchMode.DIRECT_URL,
-        mediaRef = cleanUrl,
-        mediaTitle = cleanTitle,
-        text = cleanUrl,
-        messageId = eventId,
-      )
-    }
-  }
-
-  fun addToSharedQueue(item: YouTubeVideoItem) {
-    val s = _activeSession.value ?: return
-    val qItem = SharedQueueItem(
-      id = UUID.randomUUID().toString().take(10),
-      videoId = item.videoId,
-      title = item.title.trim().ifBlank { item.videoId },
-      channel = item.channel,
-      duration = item.duration,
-      sourceUrl = item.sourceUrl,
-      addedBy = displayName.value.ifBlank { "You" },
-      isDirectUrl = item.isDirectUrl,
-    )
-    val next = SharedQueueReducer.addItem(_sharedQueue.value, qItem)
-    if (next == _sharedQueue.value) {
-      showTransientStatusPill(
-        if (_sharedQueue.value.size >= SharedQueueReducer.MAX_QUEUE_ITEMS) "Up Next queue is full (20)"
-        else "Already in Up Next",
-      )
-      return
-    }
-    _sharedQueue.value = next
-    if (!s.isSolo) emitQueueSync(next)
-    showTransientStatusPill("Added to Up Next (${next.size})")
-  }
-
-  fun removeFromSharedQueue(id: String) {
-    val s = _activeSession.value ?: return
-    val next = SharedQueueReducer.removeItem(_sharedQueue.value, id)
-    if (next == _sharedQueue.value) return
-    _sharedQueue.value = next
-    if (!s.isSolo) emitQueueSync(next)
-  }
-
-  fun playSharedQueueItem(item: SharedQueueItem) {
-    val videoItem = YouTubeVideoItem(
-      videoId = item.videoId,
-      title = item.title,
-      channel = item.channel,
-      duration = item.duration,
-      sourceUrl = item.resolvedSourceUrl,
-      isDirectUrl = item.isDirectUrl,
-    )
-    removeFromSharedQueue(item.id)
-    playDiscoveryVideo(videoItem)
-  }
-
-  private fun emitQueueSync(queue: List<SharedQueueItem>) {
-    emitEvent(
-      SyncEventType.QUEUE_SYNC,
-      text = SharedQueueReducer.encodeQueue(queue),
-      messageId = UUID.randomUUID().toString().take(10),
-    )
-  }
-
-  private fun applySyncedVideoChange(
-    isYouTube: Boolean,
-    mediaRef: String,
-    title: String,
-    senderName: String,
-    shouldAutoPlay: Boolean,
-  ) {
-    val s = _activeSession.value ?: return
-    val cleanTitle = title.trim().ifBlank { if (isYouTube) "YouTube ($mediaRef)" else "Direct Stream" }
     _youtubeErrorInfo.value = null
     _natBlocked.value = false
     httpMovieServer.stop()
     webrtcHandle.release()
-    val isWebPage = !isYouTube && com.example.flagship.PlaybackSourceRouter.isHtmlWatchUrl(mediaRef)
+
+    val cleanTitle = item.title.ifBlank { "Video" }
+    val cleanRef = item.id.ifBlank { item.sourceUrl }
     val updated = s.copy(
-      watchMode = when {
-        isYouTube -> WatchMode.YOUTUBE
-        isWebPage -> WatchMode.WEB_PAGE
-        else -> WatchMode.DIRECT_URL
-      },
+      watchMode = item.watchMode,
       hostStreamMode = HostStreamMode.SYNC_ONLY,
-      mediaRef = mediaRef,
+      mediaRef = cleanRef,
       mediaTitle = cleanTitle,
     )
     _activeSession.value = updated
+    smartSyncBrain.reset()
     pendingSeekOnReadyMs = 0L
     lastHostPosMs = 0L
-    lastHostSentAtMs = 0L
-    if (isYouTube) {
-      fallbackWebPageUrl = ""
-      releaseExoPlayer()
-      _ytPositionMs.value = 0L
-      _ytDurationMs.value = 0L
-      _ytShowTapToResume.value = false
-      pendingPlayOnReady = shouldAutoPlay
-      // Reuse the single persistent WebView via loadVideoById (never recreate WebView or reconnect emqx)
-      ytHandle.loadVideo(mediaRef, 0.0, shouldPlay = shouldAutoPlay)
-    } else if (isWebPage) {
-      // Never pass an HTML watch page (e.g. https://hdplay4u.net/watch/...) to ExoPlayer
-      fallbackWebPageUrl = mediaRef
-      releaseExoPlayer()
-      showTransientStatusPill("Web Player mode: $cleanTitle")
-    } else {
-      prepareMediaPlayer(updated)
+    lastHostSentAtMs = System.currentTimeMillis()
+    lastHostPlaying = item.watchMode != WatchMode.WEB_PAGE
+
+    when (item.watchMode) {
+      WatchMode.YOUTUBE -> {
+        releaseExoPlayer()
+        _ytPositionMs.value = 0L
+        _ytDurationMs.value = 0L
+        _ytShowTapToResume.value = false
+        pendingPlayOnReady = true
+        ytHandle.loadVideo(cleanRef, 0.0, shouldPlay = true)
+        _isPlaying.value = true
+      }
+      WatchMode.DIRECT_URL -> {
+        _ytPositionMs.value = 0L
+        prepareMediaPlayer(updated)
+        applyLocalPlay(emitToPartner = false, posMs = 0L)
+      }
+      WatchMode.WEB_PAGE -> {
+        releaseExoPlayer()
+        _ytPositionMs.value = 0L
+        _ytShowTapToResume.value = false
+        _isPlaying.value = false
+      }
+      WatchMode.LOCAL -> Unit
     }
-    addSystemMessage("🎬 $senderName played \"$cleanTitle\"")
+
+    val actor = if (fromRemote) senderLabel.ifBlank { "Partner" } else displayName.value
+    addSystemMessage("🎬 $actor played \"$cleanTitle\"")
+
+    if (!fromRemote && !s.isSolo) {
+      val now = System.currentTimeMillis()
+      val msgId = newEventId()
+      changeVideoGuard.shouldAccept(msgId, now, now, syncController.clockOffsetMs)
+      emitEvent(
+        SyncEventType.CHANGE_VIDEO,
+        sentAtMs = now,
+        positionMs = 0L,
+        isPlaying = item.watchMode != WatchMode.WEB_PAGE,
+        watchMode = item.watchMode,
+        mediaRef = cleanRef,
+        mediaTitle = cleanTitle,
+        messageId = msgId,
+        seq = presenceTracker.nextSeq(),
+      )
+    }
+    showTransientStatusPill("Now playing: $cleanTitle")
+  }
+
+  fun addVideoToSharedQueue(item: SharedQueueItem) {
+    val updated = SharedRoomQueueReducer.addItem(_sharedQueue.value, item)
+    _sharedQueue.value = updated
+    emitQueueSync()
+    showTransientStatusPill("Queued: ${item.title}")
+  }
+
+  fun removeFromSharedQueue(itemId: String) {
+    val updated = SharedRoomQueueReducer.removeItem(_sharedQueue.value, itemId)
+    _sharedQueue.value = updated
+    emitQueueSync()
+  }
+
+  fun playNextFromSharedQueue() {
+    val (next, remaining) = SharedRoomQueueReducer.popNext(_sharedQueue.value)
+    if (next == null) return
+    _sharedQueue.value = remaining
+    emitQueueSync()
+    switchToDiscoveredVideo(next, fromRemote = false)
+  }
+
+  private fun emitQueueSync() {
+    val s = _activeSession.value ?: return
+    if (s.isSolo) return
+    emitEvent(
+      SyncEventType.QUEUE_SYNC,
+      text = SharedRoomQueueReducer.encodeWire(_sharedQueue.value),
+      messageId = newEventId(),
+      seq = presenceTracker.nextSeq(),
+    )
+  }
+
+  fun syncWebPage(url: String, title: String) {
+    val cleanUrl = url.trim()
+    if (cleanUrl.isBlank()) return
+    switchToDiscoveredVideo(
+      SharedQueueItem(
+        id = cleanUrl,
+        title = title.ifBlank { "Shared Web Page" },
+        channel = "Web",
+        sourceUrl = cleanUrl,
+        watchMode = WatchMode.WEB_PAGE,
+      ),
+      fromRemote = false,
+    )
+  }
+
+  fun playDirectStreamUrl(url: String, title: String) {
+    val cleanUrl = url.trim()
+    if (cleanUrl.isBlank()) return
+    switchToDiscoveredVideo(
+      SharedQueueItem(
+        id = cleanUrl,
+        title = title.ifBlank { "Web Stream" },
+        channel = "Stream",
+        sourceUrl = cleanUrl,
+        watchMode = WatchMode.DIRECT_URL,
+      ),
+      fromRemote = false,
+    )
   }
 
   fun playAnywayFromHold() {
@@ -1662,6 +1636,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _highlightSparks.value = emptyList()
     smartSyncBrain.reset()
     playbackPacketGuard.reset()
+    changeVideoGuard.reset()
+    _sharedQueue.value = emptyList()
     _showDurationMismatchSlider.value = false
     _isInSyncPulse.value = true
     hasSentWebRtcOfferForCurrentPeer = false
@@ -1703,6 +1679,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _partnerRating.value = 0
     _partnerMood.value = null
     _partnerRatingNote.value = ""
+    cinemaFloatJob?.cancel()
+    syncPulseJob?.cancel()
+    _pinnedMessageId.value = null
+    _myMood.value = null
+    _partnerLiveMood.value = null
+    _cinemaFloatMessage.value = null
+    _syncPulseActive.value = false
+    _myLiveStarRating.value = 0
     _ytPositionMs.value = initialSeekMs
     _ytDurationMs.value = 0L
     lastHostPosMs = initialSeekMs
@@ -1788,6 +1772,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     statusPillAutoClearJob?.cancel()
     ytStuckRecoverJob?.cancel()
     scheduledPlayJob?.cancel()
+    cinemaFloatJob?.cancel()
+    syncPulseJob?.cancel()
+    _pinnedMessageId.value = null
+    _myMood.value = null
+    _partnerLiveMood.value = null
+    _cinemaFloatMessage.value = null
+    _syncPulseActive.value = false
+    _myLiveStarRating.value = 0
     pingSendTimes.clear()
     syncPingSentTimes.clear()
     networkSwitchMonitor?.stop()
@@ -1826,6 +1818,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _inPipMode.value = false
     _isLocked.value = false
     _cinemaFocusMode.value = false
+    _sharedQueue.value = emptyList()
+    changeVideoGuard.reset()
     _isRecordingVoice.value = false
     _pointerModeEnabled.value = false
     _pointerRipples.value = emptyList()
@@ -2099,6 +2093,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     isSpoiler: Boolean = false,
     replyTo: ChatMessage? = null,
     sceneTimestampMs: Long? = null,
+    effect: MessageEffect = MessageEffect.NONE,
   ) {
     val rawTrimmed = text.trim().take(280)
     if (rawTrimmed.isEmpty()) return
@@ -2124,8 +2119,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       replyToSender = replySender,
       replyToText = replySnippet,
       sceneTimestampMs = safeSceneTs,
+      effect = effect,
     )
     appendChat(msg)
+    if (effect == MessageEffect.CINEMA_FLOAT) showCinemaFloat(msg)
     recordHighlightSpark()
     emitEvent(
       SyncEventType.CHAT,
@@ -2135,6 +2132,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       replyToSender = replySender,
       replyToText = replySnippet,
       sceneTimestampMs = safeSceneTs,
+      effectName = effect.name,
     )
   }
 
@@ -2172,6 +2170,125 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       sentAtMs = System.currentTimeMillis(),
       reactionEmoji = nextEmoji,
     )
+  }
+
+  fun getCurrentPlaybackPositionMs(): Long = currentPlaybackPositionMs().coerceAtLeast(0L)
+
+  fun dismissCinemaFloat() {
+    cinemaFloatJob?.cancel()
+    _cinemaFloatMessage.value = null
+  }
+
+  private fun showCinemaFloat(msg: ChatMessage) {
+    cinemaFloatJob?.cancel()
+    _cinemaFloatMessage.value = msg
+    cinemaFloatJob = viewModelScope.launch {
+      delay(4_000L)
+      if (_cinemaFloatMessage.value?.id == msg.id) {
+        _cinemaFloatMessage.value = null
+      }
+    }
+  }
+
+  private fun triggerSyncPulseOverlay(withHaptic: Boolean = true) {
+    syncPulseJob?.cancel()
+    _syncPulseActive.value = true
+    if (withHaptic) CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
+    syncPulseJob = viewModelScope.launch {
+      delay(5_000L)
+      _syncPulseActive.value = false
+    }
+  }
+
+  fun editChatMessage(msgId: String, newText: String) {
+    val clean = newText.trim().take(280)
+    if (msgId.isBlank() || clean.isEmpty()) return
+    _chatMessages.update { list -> ProChatReducer.applyEdit(list, msgId, clean) }
+    emitEvent(
+      SyncEventType.CHAT_EDIT,
+      messageId = msgId,
+      text = ProChatWireCodec.encodeEditPayload(msgId, clean),
+    )
+  }
+
+  fun unsendChatMessage(msgId: String) {
+    if (msgId.isBlank()) return
+    _chatMessages.update { list -> ProChatReducer.applyUnsend(list, msgId) }
+    if (_pinnedMessageId.value == msgId) _pinnedMessageId.value = null
+    if (_cinemaFloatMessage.value?.id == msgId) dismissCinemaFloat()
+    emitEvent(SyncEventType.CHAT_UNSEND, messageId = msgId)
+  }
+
+  fun pinChatMessage(msgId: String?) {
+    val clean = msgId?.takeIf { it.isNotBlank() }
+    _pinnedMessageId.value = clean
+    emitEvent(SyncEventType.CHAT_PIN, messageId = clean.orEmpty())
+  }
+
+  fun sendDoodleSticker(base64: String) {
+    val clean = base64.trim()
+    if (!ProChatWireCodec.isValidDoodleBase64(clean)) return
+    val id = UUID.randomUUID().toString().take(8)
+    val msg = ChatMessage(
+      id = id,
+      senderId = selfSenderId,
+      senderName = displayName.value,
+      text = "🎨 Neon Doodle",
+      timestampMs = System.currentTimeMillis(),
+      isMine = true,
+      doodleBase64 = clean,
+    )
+    appendChat(msg)
+    recordHighlightSpark()
+    emitEvent(SyncEventType.DOODLE_STICKER, messageId = id, text = clean)
+  }
+
+  fun setUserMood(mood: LiveMood?) {
+    _myMood.value = mood
+    emitEvent(SyncEventType.USER_MOOD, text = ProChatWireCodec.encodeUserMood(mood))
+  }
+
+  fun sendSyncPulse() {
+    triggerSyncPulseOverlay(withHaptic = true)
+    emitEvent(SyncEventType.SYNC_PULSE)
+    showTransientStatusPill("💞 Sync Pulse sent!")
+  }
+
+  fun submitLiveStarRating(stars: Int) {
+    val safeStars = stars.coerceIn(1, 5)
+    _myLiveStarRating.value = safeStars
+    val title = _activeSession.value?.mediaTitle.orEmpty()
+    emitEvent(
+      SyncEventType.RATING_SHARE,
+      text = ProChatWireCodec.encodeMovieRating(safeStars, title),
+      note = "live",
+    )
+    showTransientStatusPill("Rated ${"⭐".repeat(safeStars)}")
+  }
+
+  fun handleQuickProChip(chip: ProQuickChip) {
+    when (chip.actionId) {
+      "REWIND_10" -> {
+        if (canControlPlayback()) {
+          seekDelta(-10_000L)
+          showTransientStatusPill("⏪ Rewound 10s")
+        } else {
+          showTransientStatusPill("Host controls playback")
+        }
+      }
+      "PAUSE_1M" -> {
+        if (canControlPlayback()) {
+          if (_isPlaying.value) applyLocalPause(emitToPartner = true, posMs = currentPlaybackPositionMs())
+          showTransientStatusPill("⏸️ Paused 1 min")
+          sendChatReply(text = "⏸️ Pause 1 min", isSpoiler = false, effect = MessageEffect.CINEMA_FLOAT)
+        } else {
+          showTransientStatusPill("Host controls playback")
+        }
+      }
+      "PLOT_TWIST" -> sendChatReply(text = "😱 Plot Twist!", effect = MessageEffect.SHOUT)
+      "BEST_SCENE" -> sendChatReply(text = "🔥 Best Scene", effect = MessageEffect.CINEMA_FLOAT)
+      "DYING" -> sendChatReply(text = "🤣 Dying", effect = MessageEffect.SHOUT)
+    }
   }
 
   private fun newEventId(): String = UUID.randomUUID().toString().take(12)
@@ -2257,23 +2374,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     if (!suppressLocalBroadcast && !presenceTracker.isLocalEventSuppressed(now) && stateCode in listOf(1, 2, 0)) {
       _isPlaying.value = playing
       if (!playing) cancelYouTubeStuckRecovery()
-      if (stateCode == 0 && _activeSession.value?.isHost == true && _sharedQueue.value.isNotEmpty()) {
-        val (nextItem, remaining) = SharedQueueReducer.advance(_sharedQueue.value)
-        if (nextItem != null) {
-          _sharedQueue.value = remaining
-          if (_activeSession.value?.isSolo == false) emitQueueSync(remaining)
-          playDiscoveryVideo(
-            YouTubeVideoItem(
-              videoId = nextItem.videoId,
-              title = nextItem.title,
-              channel = nextItem.channel,
-              duration = nextItem.duration,
-              sourceUrl = nextItem.resolvedSourceUrl,
-              isDirectUrl = nextItem.isDirectUrl,
-            ),
-          )
-        }
-      }
+    }
+    if (stateCode == 0 && _activeSession.value?.isHost == true && _sharedQueue.value.isNotEmpty()) {
+      playNextFromSharedQueue()
     }
   }
 
@@ -2450,16 +2553,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
       override fun onPlayerError(error: PlaybackException) {
         Log.e(TAG, "ExoPlayer error: ${error.message}")
-        if (com.example.flagship.PlaybackSourceRouter.shouldFallbackToWebPage(error.errorCode, fallbackWebPageUrl)) {
-          val fallback = fallbackWebPageUrl
-          releaseExoPlayer()
-          _activeSession.value = _activeSession.value?.copy(
-            watchMode = WatchMode.WEB_PAGE,
-            mediaRef = fallback,
-          )
-          showTransientStatusPill("Switched to Web Player mode")
-          return
-        }
         showTransientStatusPill("Playback error: ${error.errorCodeName}")
       }
     })
@@ -2588,7 +2681,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
       emitEvent(
         SyncEventType.PLAY,
-        sentAtMs = executeAt,
+        sentAtMs = now,
         positionMs = posMs,
         isPlaying = true,
         messageId = newEventId(),
@@ -2638,9 +2731,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
     _isPlaying.value = false
     if (emitToPartner && !s.isSolo) {
-      smartSyncBrain.markUserAction(System.currentTimeMillis())
+      val now = System.currentTimeMillis()
+      smartSyncBrain.markUserAction(now)
+      presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
       emitEvent(
         SyncEventType.PAUSE,
+        sentAtMs = now,
         positionMs = posMs,
         isPlaying = false,
         messageId = newEventId(),
@@ -2669,11 +2765,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
     if (emitToPartner && !s.isSolo) {
       smartSyncBrain.markUserAction(now)
+      presenceTracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, now)
       val rtt = smartSyncBrain.rollingRttMs.coerceAtLeast(syncController.medianRttMs)
       val executeAt = if (playing) smartSyncBrain.computeExecuteAtMs(syncController.syncedNow(now), rtt) else 0L
       emitEvent(
         SyncEventType.SEEK,
-        sentAtMs = if (executeAt > 0L) executeAt else now,
+        sentAtMs = now,
         positionMs = safeTarget,
         isPlaying = playing,
         messageId = newEventId(),
@@ -2864,18 +2961,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       .coerceAtLeast(0L)
 
     when (event.watchMode) {
-      WatchMode.WEB_PAGE -> {
-        if (event.mediaRef.isNotBlank()) {
-          fallbackWebPageUrl = event.mediaRef
-          releaseExoPlayer()
-          _activeSession.value = session.copy(
-            watchMode = WatchMode.WEB_PAGE,
-            mediaRef = event.mediaRef,
-            mediaTitle = event.mediaTitle.ifBlank { session.mediaTitle },
-            controlPolicy = event.controlPolicy,
-          )
-        }
-      }
       WatchMode.YOUTUBE, WatchMode.DIRECT_URL -> {
         if (event.mediaRef.isNotBlank()) {
           val needsLoad = session.watchMode != event.watchMode || session.mediaRef != event.mediaRef
@@ -2927,6 +3012,19 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
               applyLocalPause(emitToPartner = false)
             }
           }
+        }
+      }
+      WatchMode.WEB_PAGE -> {
+        if (event.mediaRef.isNotBlank() && (session.watchMode != WatchMode.WEB_PAGE || session.mediaRef != event.mediaRef)) {
+          releaseExoPlayer()
+          _activeSession.value = session.copy(
+            watchMode = WatchMode.WEB_PAGE,
+            mediaRef = event.mediaRef,
+            mediaTitle = event.mediaTitle.ifBlank { "Shared Web Page" },
+            controlPolicy = event.controlPolicy,
+          )
+          _isPlaying.value = false
+          showTransientStatusPill("Synced web page with Host")
         }
       }
       WatchMode.LOCAL -> {
@@ -2988,7 +3086,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
               )
             }
           }
-        } else if (lastHostSentAtMs > 0L && _isPlaying.value && lastHostPlaying) {
+        } else if (s.watchMode != WatchMode.WEB_PAGE && lastHostSentAtMs > 0L && _isPlaying.value && lastHostPlaying) {
           val nowMs = System.currentTimeMillis()
           val suppressed = presenceTracker.isLocalEventSuppressed(nowMs)
           val buffering = _isBuffering.value
@@ -3284,6 +3382,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         _partnerIsTyping.value = false
         // Implicit Seen Guarantee: any incoming partner message proves partner saw all prior own messages
         _chatMessages.update { chatStateTracker.markPriorOwnSeenOnIncoming(it, event.sentAtMs) }
+        val incomingEffect = ProChatWireCodec.decodeEffect(event.effectName)
         val msg = ChatMessage(
           id = event.messageId.ifBlank { UUID.randomUUID().toString().take(8) },
           senderId = event.senderId,
@@ -3295,8 +3394,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           replyToSender = event.replyToSender,
           replyToText = event.replyToText,
           sceneTimestampMs = event.sceneTimestampMs,
+          effect = incomingEffect,
         )
         appendChat(msg)
+        if (incomingEffect == MessageEffect.CINEMA_FLOAT) showCinemaFloat(msg)
         recordHighlightSpark()
         if (isActivelyViewingChat()) {
           _unreadChatCount.value = chatStateTracker.resetUnread()
@@ -3306,7 +3407,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         } else if (_isLandscape.value && !_dialogs.value.showChatDrawer) {
           _unreadChatCount.value = chatStateTracker.onIncomingPartnerMessage(isFullscreenWithChatClosed = true)
           showCornerToast(msg)
-        } else if (!_dialogs.value.showChatDrawer && !_cinemaFocusMode.value) {
+        } else if (!_dialogs.value.showChatDrawer || _cinemaFocusMode.value) {
           showCornerToast(msg)
         }
       }
@@ -3324,6 +3425,50 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
             ChatReactionReducer.applyReaction(list, event.messageId, event.senderId, event.reactionEmoji)
           }
         }
+      }
+      SyncEventType.CHAT_EDIT -> {
+        val decoded = ProChatWireCodec.decodeEditPayload(event.text) ?: return
+        _chatMessages.update { list -> ProChatReducer.applyEdit(list, decoded.first, decoded.second) }
+      }
+      SyncEventType.CHAT_UNSEND -> {
+        val targetId = event.messageId
+        if (targetId.isNotBlank()) {
+          _chatMessages.update { list -> ProChatReducer.applyUnsend(list, targetId) }
+          if (_pinnedMessageId.value == targetId) _pinnedMessageId.value = null
+          if (_cinemaFloatMessage.value?.id == targetId) dismissCinemaFloat()
+        }
+      }
+      SyncEventType.CHAT_PIN -> {
+        _pinnedMessageId.value = event.messageId.ifBlank { null }
+      }
+      SyncEventType.DOODLE_STICKER -> {
+        if (!ProChatWireCodec.isValidDoodleBase64(event.text)) return
+        val msg = ChatMessage(
+          id = event.messageId.ifBlank { UUID.randomUUID().toString().take(8) },
+          senderId = event.senderId,
+          senderName = event.senderName,
+          text = "🎨 Neon Doodle",
+          timestampMs = event.sentAtMs,
+          isMine = false,
+          doodleBase64 = event.text,
+        )
+        appendChat(msg)
+        recordHighlightSpark()
+        if (isActivelyViewingChat()) {
+          _unreadChatCount.value = chatStateTracker.resetUnread()
+          maybeSendChatSeenForLatestPartner()
+        } else if (_isLandscape.value && !_dialogs.value.showChatDrawer) {
+          _unreadChatCount.value = chatStateTracker.onIncomingPartnerMessage(isFullscreenWithChatClosed = true)
+          showCornerToast(msg)
+        } else if (!_dialogs.value.showChatDrawer || _cinemaFocusMode.value) {
+          showCornerToast(msg)
+        }
+      }
+      SyncEventType.USER_MOOD -> {
+        _partnerLiveMood.value = ProChatWireCodec.decodeUserMood(event.text)
+      }
+      SyncEventType.SYNC_PULSE -> {
+        triggerSyncPulseOverlay(withHaptic = true)
       }
       SyncEventType.CHAT_TYPING -> {
         partnerTypingExpiryJob?.cancel()
@@ -3403,11 +3548,17 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         showNudgeBanner("${event.senderName} nudged you 👋")
       }
       SyncEventType.RATING_SHARE -> {
-        val decoded = WatchMemoryScrapbook.decodeRatingSync(event.text) ?: return
-        _partnerRating.value = decoded.first
-        _partnerMood.value = decoded.second
-        _partnerRatingNote.value = decoded.third
-        showTransientStatusPill("${event.senderName} rated ${"★".repeat(decoded.first)}")
+        if (event.note == "live") {
+          val liveDecoded = ProChatWireCodec.decodeMovieRating(event.text) ?: return
+          _partnerRating.value = liveDecoded.first
+          showTransientStatusPill("${event.senderName} rated ${"⭐".repeat(liveDecoded.first)}")
+        } else {
+          val decoded = WatchMemoryScrapbook.decodeRatingSync(event.text) ?: return
+          _partnerRating.value = decoded.first
+          _partnerMood.value = decoded.second
+          _partnerRatingNote.value = decoded.third
+          showTransientStatusPill("${event.senderName} rated ${"★".repeat(decoded.first)}")
+        }
       }
       SyncEventType.QUEUE_NEXT -> {
         val idx = event.positionMs.toInt()
@@ -3418,33 +3569,19 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       SyncEventType.QUEUE_CANCEL -> cancelNextEpisodeCountdown(emitToPartner = false)
       SyncEventType.CHANGE_VIDEO -> {
-        if (event.senderId == selfSenderId) return
-        if (!changeVideoDedupGuard.shouldProcess(event.messageId)) return
-        val isYt = event.watchMode == WatchMode.YOUTUBE
-        val targetRef = event.mediaRef.trim()
-        if (targetRef.isBlank()) return
-        applySyncedVideoChange(
-          isYouTube = isYt,
-          mediaRef = targetRef,
-          title = event.mediaTitle.ifBlank { if (isYt) "YouTube ($targetRef)" else "Direct Stream" },
-          senderName = event.senderName.ifBlank { "Partner" },
-          shouldAutoPlay = true,
+        if (!changeVideoGuard.shouldAccept(event.messageId, event.sentAtMs, now, syncController.clockOffsetMs)) return
+        if (event.mediaRef.isBlank()) return
+        val incomingItem = SharedQueueItem(
+          id = event.mediaRef,
+          title = event.mediaTitle.ifBlank { "Shared Video" },
+          channel = event.watchMode.label,
+          sourceUrl = if (event.watchMode != WatchMode.YOUTUBE) event.mediaRef else "",
+          watchMode = event.watchMode,
         )
+        switchToDiscoveredVideo(incomingItem, fromRemote = true, senderLabel = event.senderName)
       }
       SyncEventType.QUEUE_SYNC -> {
-        if (event.senderId == selfSenderId) return
-        val decoded = SharedQueueReducer.decodeQueue(event.text)
-        _sharedQueue.value = decoded
-      }
-      SyncEventType.PLAYBACK_SPEED -> {
-        if (event.senderId == selfSenderId) return
-        val raw = event.text.toFloatOrNull() ?: return
-        val speed = com.example.flagship.PlaybackSpeedSync.normalize(raw)
-        exoPlayer?.setPlaybackSpeed(speed)
-        ytHandle.webView?.post {
-          ytHandle.webView?.evaluateJavascript("try{if(player&&player.setPlaybackRate)player.setPlaybackRate($speed);}catch(e){}", null)
-        }
-        showTransientStatusPill("${event.senderName} set speed ${com.example.flagship.PlaybackSpeedSync.formatLabel(speed)}")
+        _sharedQueue.value = SharedRoomQueueReducer.decodeWire(event.text)
       }
       SyncEventType.BOOKMARK_ADD -> {
         val bm = SceneBookmark(
@@ -3633,6 +3770,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     reactionEmoji: String? = null,
     isTypingFlag: Boolean = false,
     sceneTimestampMs: Long? = null,
+    effectName: String = "",
   ) {
     val s = _activeSession.value ?: return
     if (s.isSolo) return
@@ -3665,6 +3803,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         reactionEmoji = reactionEmoji,
         isTypingFlag = isTypingFlag,
         sceneTimestampMs = sceneTimestampMs,
+        effectName = effectName,
       ),
     )
   }

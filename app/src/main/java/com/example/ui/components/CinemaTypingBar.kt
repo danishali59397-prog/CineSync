@@ -34,13 +34,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,7 +87,11 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.cinema.SpoilerChatCodec
 import com.example.model.ChatMessage
+import com.example.model.MessageEffect
+import com.example.model.ProQuickChip
+import com.example.model.TimestampParser
 import com.example.ui.theme.GlassChatSurface
+import com.example.ui.theme.OledSurface
 import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.OledBorder
 import com.example.ui.theme.OledSurfaceElevated
@@ -97,6 +108,7 @@ private const val MAX_CHAT_DRAFT_LENGTH = 280
  * Only notifies [onTypingChanged] when empty/non-empty status flips, and passes only the final
  * trimmed string to [onSend].
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CinemaTypingBar(
   quickReplies: List<String>,
@@ -114,6 +126,10 @@ fun CinemaTypingBar(
   replyingTo: ChatMessage? = null,
   onCancelReply: () -> Unit = {},
   focusRequestTick: Int = 0,
+  onSendWithEffect: ((text: String, isSpoiler: Boolean, effect: MessageEffect) -> Unit)? = null,
+  onGetCurrentPositionMs: (() -> Long)? = null,
+  onOpenDoodlePad: (() -> Unit)? = null,
+  onQuickProChipTap: ((ProQuickChip) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -128,6 +144,8 @@ fun CinemaTypingBar(
   var isDictating by remember { mutableStateOf(false) }
   var isFocused by remember { mutableStateOf(false) }
   var lastReportedTyping by remember { mutableStateOf(false) }
+  var showQuickProChips by remember { mutableStateOf(false) }
+  var showSendEffectMenu by remember { mutableStateOf(false) }
 
   val textColor = if (isFullscreenFloating) Color.White else MaterialTheme.colorScheme.onSurface
   val hintColor = if (isFullscreenFloating) {
@@ -151,14 +169,30 @@ fun CinemaTypingBar(
     }
   }
 
-  fun submitMessage() {
+  fun submitMessage(effect: MessageEffect = MessageEffect.NONE) {
     val clean = textFieldValue.text.trim()
     if (clean.isNotEmpty()) {
-      onSend(clean, spoilerArmed)
+      if (onSendWithEffect != null) {
+        onSendWithEffect(clean, spoilerArmed, effect)
+      } else {
+        onSend(clean, spoilerArmed)
+      }
       textFieldValue = TextFieldValue("")
       spoilerArmed = false
+      showSendEffectMenu = false
       notifyTypingIfChanged("")
     }
+  }
+
+  fun insertCurrentTimestamp() {
+    val posMs = onGetCurrentPositionMs?.invoke() ?: return
+    val token = TimestampParser.formatInsertToken(posMs)
+    val cur = textFieldValue.text
+    val sel = textFieldValue.selection.start.coerceIn(0, cur.length)
+    val nextText = (cur.substring(0, sel) + token + cur.substring(sel)).take(MAX_CHAT_DRAFT_LENGTH)
+    val nextCursor = (sel + token.length).coerceAtMost(nextText.length)
+    textFieldValue = TextFieldValue(text = nextText, selection = TextRange(nextCursor))
+    notifyTypingIfChanged(nextText)
   }
 
   LaunchedEffect(focusRequestTick) {
@@ -244,6 +278,21 @@ fun CinemaTypingBar(
     modifier = containerModifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
+    AnimatedVisibility(
+      visible = showQuickProChips && onQuickProChipTap != null,
+      enter = fadeIn(tween(150)) + expandVertically(tween(160)),
+      exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+    ) {
+      if (onQuickProChipTap != null) {
+        QuickProChipsRow(
+          onChipTap = { chip ->
+            onQuickProChipTap(chip)
+            showQuickProChips = false
+          },
+        )
+      }
+    }
+
     AnimatedVisibility(
       visible = showQuickReplies && quickReplies.isNotEmpty(),
       enter = fadeIn() + expandVertically(),
@@ -345,14 +394,15 @@ fun CinemaTypingBar(
       }
     }
 
+    val spoilerPurple = Color(0xFFC084FC)
     val capsuleBorderColor = when {
-      spoilerArmed -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+      spoilerArmed -> spoilerPurple.copy(alpha = 0.9f)
       isFocused -> IndigoAccent.copy(alpha = 0.88f)
       isFullscreenFloating -> Color.White.copy(alpha = 0.22f)
       else -> OledBorder
     }
     val sendBrush = if (spoilerArmed) {
-      Brush.linearGradient(listOf(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.error))
+      Brush.linearGradient(listOf(Color(0xFF9333EA), spoilerPurple))
     } else {
       Brush.linearGradient(listOf(IndigoAccent, VioletAccent))
     }
@@ -398,7 +448,7 @@ fun CinemaTypingBar(
             imageVector = if (spoilerArmed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
             contentDescription = stringResource(R.string.cd_spoiler_toggle),
             tint = if (spoilerArmed) {
-              MaterialTheme.colorScheme.error
+              spoilerPurple
             } else if (isFullscreenFloating) {
               Color.White.copy(alpha = 0.8f)
             } else {
@@ -406,6 +456,20 @@ fun CinemaTypingBar(
             },
             modifier = Modifier.size(19.dp),
           )
+        }
+
+        if (onGetCurrentPositionMs != null && !isFullscreenFloating) {
+          IconButton(
+            onClick = { insertCurrentTimestamp() },
+            modifier = Modifier.testTag("insert_timestamp_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Schedule,
+              contentDescription = "Insert current movie timestamp",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(18.dp),
+            )
+          }
         }
 
         BasicTextField(
@@ -472,6 +536,34 @@ fun CinemaTypingBar(
             .testTag("cinema_typing_input"),
         )
 
+        if (onQuickProChipTap != null && !isFullscreenFloating) {
+          IconButton(
+            onClick = { showQuickProChips = !showQuickProChips },
+            modifier = Modifier.testTag("quick_pro_chips_toggle"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Bolt,
+              contentDescription = "Toggle quick reaction chips",
+              tint = if (showQuickProChips) SyncCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(19.dp),
+            )
+          }
+        }
+
+        if (onOpenDoodlePad != null && !isFullscreenFloating) {
+          IconButton(
+            onClick = onOpenDoodlePad,
+            modifier = Modifier.testTag("open_doodle_pad_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Brush,
+              contentDescription = "Open Neon Doodle Pad",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+
         IconButton(
           onClick = { startDictation() },
           modifier = Modifier.testTag("dictation_mic_button"),
@@ -485,21 +577,48 @@ fun CinemaTypingBar(
         }
 
         Spacer(Modifier.width(2.dp))
-        Box(
-          contentAlignment = Alignment.Center,
-          modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(brush = sendBrush, shape = CircleShape)
-            .clickable { submitMessage() }
-            .testTag("cinema_send_button"),
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Rounded.Send,
-            contentDescription = stringResource(R.string.cd_send_message),
-            tint = Color.White,
-            modifier = Modifier.size(20.dp),
-          )
+        Box {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(48.dp)
+              .clip(CircleShape)
+              .background(brush = sendBrush, shape = CircleShape)
+              .combinedClickable(
+                onClick = { submitMessage(MessageEffect.NONE) },
+                onLongClick = {
+                  if (textFieldValue.text.isNotBlank() && onSendWithEffect != null) {
+                    showSendEffectMenu = true
+                  } else {
+                    submitMessage(MessageEffect.NONE)
+                  }
+                },
+              )
+              .testTag("cinema_send_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.Send,
+              contentDescription = stringResource(R.string.cd_send_message),
+              tint = Color.White,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          DropdownMenu(
+            expanded = showSendEffectMenu,
+            onDismissRequest = { showSendEffectMenu = false },
+            modifier = Modifier.background(OledSurface),
+          ) {
+            listOf(
+              MessageEffect.CINEMA_FLOAT to "🎬 Cinema Float (4s on video)",
+              MessageEffect.SHOUT to "🔥 Shout (Bold + shake)",
+              MessageEffect.WHISPER to "🤫 Whisper (Soft italic glow)",
+            ).forEach { (effect, label) ->
+              DropdownMenuItem(
+                text = { Text(label, color = Color.White, fontSize = 13.sp) },
+                onClick = { submitMessage(effect) },
+              )
+            }
+          }
         }
       }
     }

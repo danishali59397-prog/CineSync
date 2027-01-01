@@ -146,12 +146,12 @@ class PartnerPresenceTracker(
     const val HEARTBEAT_INTERVAL_MS = 2_000L
     const val PARTNER_TIMEOUT_MS = 22_000L
     const val PRESENCE_DEBOUNCE_MS = 6_000L
-    const val REMOTE_SYNC_SUPPRESS_MS = 1_800L
-    const val EXO_SUPPRESS_MS = 1_800L
-    const val YT_SUPPRESS_MS = 1_800L
-    const val YT_HARD_SEEK_THRESHOLD_MS = 1_100L
-    const val YT_SEEK_COOLDOWN_MS = 7_000L
+    const val REMOTE_SYNC_SUPPRESS_MS = 2_000L
+    const val EXO_SUPPRESS_MS = 2_000L
+    const val YT_SUPPRESS_MS = 2_000L
+    const val YT_HARD_SEEK_THRESHOLD_MS = 1_800L
+    const val YT_SEEK_COOLDOWN_MS = 10_000L
     const val EXO_SPEED_DEADZONE_MS = 180L
-    const val EXO_HARD_SEEK_THRESHOLD_MS = 1_100L
+    const val EXO_HARD_SEEK_THRESHOLD_MS = 1_500L
   }
 }

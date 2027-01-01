@@ -53,34 +53,35 @@ class CineSyncDeepAuditUnitTest {
       )
     }
 
-    // Exact boundary: 3000ms holds; 3001ms requires 2 consecutive ticks before seeking
+    // Exact boundary: 1800ms holds; 1801ms requires 2 consecutive ticks before seeking
+    brain.reset()
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 23_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
+      brain.evaluateDrift(expectedPosMs = 21_800L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
     )
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 23_001L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
+      brain.evaluateDrift(expectedPosMs = 21_801L, localPosMs = 20_000L, isYouTube = true, nowMs = 100_000L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 23_001L, localPosMs = 20_000L, isYouTube = true, nowMs = 102_500L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 21_801L, localPosMs = 20_000L, isYouTube = true, nowMs = 102_500L) is SmartSyncBrain.Decision.HardSeek,
     )
 
-    // Cooldown of 15000ms blocks rapid back-to-back seeks
+    // Cooldown of 10000ms blocks rapid back-to-back seeks
     brain.markYouTubeSeek(100_000L)
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 110_000L),
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 105_000L),
     )
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 114_999L),
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 109_999L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 115_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 110_000L) is SmartSyncBrain.Decision.HardSeek,
     )
 
-    // User action suppresses auto-seek for 2500ms
+    // User action suppresses auto-seek for 2000ms
     brain.reset()
     brain.markUserAction(200_000L)
     assertEquals(
@@ -89,14 +90,14 @@ class CineSyncDeepAuditUnitTest {
     )
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 202_499L),
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 201_999L),
     )
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 202_500L),
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 202_000L),
     )
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 205_000L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 28_000L, localPosMs = 20_000L, isYouTube = true, nowMs = 204_500L) is SmartSyncBrain.Decision.HardSeek,
     )
   }
 
@@ -153,12 +154,12 @@ class CineSyncDeepAuditUnitTest {
     listOf(80L, 90L, 95L, 100L, 900L).forEach { brain.recordRttSample(it) }
     assertEquals(95L, brain.rollingRttMs)
 
-    // Capped executeAtMs lead time: max(200, min(900, rttMs / 2 + 150))
+    // Capped executeAtMs lead time: max(200, min(850, rttMs / 2 + 140))
     assertEquals(200L, SmartSyncBrain.computeExecuteLeadMs(0L))
     assertEquals(200L, SmartSyncBrain.computeExecuteLeadMs(100L))
-    assertEquals(300L, SmartSyncBrain.computeExecuteLeadMs(300L))
-    assertEquals(900L, SmartSyncBrain.computeExecuteLeadMs(2_000L))
-    assertEquals(10_300L, SmartSyncBrain.computeExecuteAtMs(nowSyncedMs = 10_000L, rttMs = 300L))
+    assertEquals(290L, SmartSyncBrain.computeExecuteLeadMs(300L))
+    assertEquals(850L, SmartSyncBrain.computeExecuteLeadMs(2_000L))
+    assertEquals(10_290L, SmartSyncBrain.computeExecuteAtMs(nowSyncedMs = 10_000L, rttMs = 300L))
 
     // Guard against drift correction when paused, buffering, or actively seeking
     assertEquals(

@@ -188,29 +188,29 @@ class CineSyncV5UpgradeUnitTest {
     assertTrue(exoSeek is SmartSyncBrain.Decision.HardSeek)
     assertEquals(7_000L, (exoSeek as SmartSyncBrain.Decision.HardSeek).targetPosMs)
 
-    // YouTube only seeks > 3000ms across 2 consecutive ticks with >= 15000ms cooldown (NEVER speed-nudges)
+    // YouTube only seeks > 1800ms across 2 consecutive ticks with >= 10000ms cooldown (NEVER speed-nudges)
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 8_000L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L),
+      brain.evaluateDrift(expectedPosMs = 6_800L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L),
     )
-    // First tick > 3000ms holds (requires 2 consecutive ticks)
+    // First tick > 1800ms holds (requires 2 consecutive ticks)
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 8_001L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L),
+      brain.evaluateDrift(expectedPosMs = 6_801L, localPosMs = 5_000L, isYouTube = true, nowMs = 10_000L),
     )
-    // Second consecutive tick > 3000ms triggers HardSeek
+    // Second consecutive tick > 1800ms triggers HardSeek
     assertTrue(
-      brain.evaluateDrift(expectedPosMs = 8_001L, localPosMs = 5_000L, isYouTube = true, nowMs = 12_500L) is SmartSyncBrain.Decision.HardSeek,
+      brain.evaluateDrift(expectedPosMs = 6_801L, localPosMs = 5_000L, isYouTube = true, nowMs = 12_500L) is SmartSyncBrain.Decision.HardSeek,
     )
     brain.markYouTubeSeek(10_000L)
-    // During 15000ms cooldown, even 2 consecutive ticks > 3000ms hold
+    // During 10000ms cooldown, even 2 consecutive ticks > 1800ms hold
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 20_000L),
+      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 15_000L),
     )
     assertEquals(
       SmartSyncBrain.Decision.Hold,
-      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 24_999L),
+      brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 19_999L),
     )
     assertTrue(
       brain.evaluateDrift(expectedPosMs = 9_500L, localPosMs = 5_000L, isYouTube = true, nowMs = 25_000L) is SmartSyncBrain.Decision.HardSeek,

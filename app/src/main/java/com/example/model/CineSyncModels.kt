@@ -102,7 +102,12 @@ enum class SyncEventType {
   CHAT_TYPING,
   CHANGE_VIDEO,
   QUEUE_SYNC,
-  PLAYBACK_SPEED,
+  CHAT_EDIT,
+  CHAT_UNSEND,
+  CHAT_PIN,
+  DOODLE_STICKER,
+  USER_MOOD,
+  SYNC_PULSE,
 }
 
 @Immutable
@@ -134,11 +139,107 @@ data class SyncEvent(
   val reactionEmoji: String? = null,
   val isTypingFlag: Boolean = false,
   val sceneTimestampMs: Long? = null,
+  val effectName: String = "",
 )
 
 enum class MessageStatus {
   SENT,
   SEEN,
+}
+
+@Immutable
+data class SharedQueueItem(
+  val id: String,
+  val title: String,
+  val channel: String = "",
+  val durationText: String = "",
+  val sourceUrl: String = "",
+  val watchMode: WatchMode = WatchMode.YOUTUBE,
+  val addedBy: String = "",
+) {
+  val thumbnailUrl: String
+    get() = if (watchMode == WatchMode.YOUTUBE && id.isNotBlank()) {
+      "https://i.ytimg.com/vi/$id/mqdefault.jpg"
+    } else {
+      ""
+    }
+}
+
+/**
+ * Pure-JVM deterministic reducer & compact pipe-safe serializer for the shared Up Next queue.
+ * Max 20 items, deduplicates by video/source id, and never loops on advance.
+ */
+object SharedRoomQueueReducer {
+  const val MAX_ITEMS = 20
+
+  fun addItem(queue: List<SharedQueueItem>, item: SharedQueueItem): List<SharedQueueItem> {
+    val cleanId = item.id.trim()
+    if (cleanId.isEmpty() || queue.size >= MAX_ITEMS) return queue
+    if (queue.any { it.id == cleanId }) return queue
+    return queue + item.copy(
+      id = cleanId,
+      title = item.title.trim().ifBlank { cleanId }.take(120),
+      channel = item.channel.trim().take(60),
+      durationText = item.durationText.trim().take(16),
+      sourceUrl = item.sourceUrl.trim().take(512),
+      addedBy = item.addedBy.trim().take(32),
+    )
+  }
+
+  fun removeItem(queue: List<SharedQueueItem>, itemId: String): List<SharedQueueItem> {
+    if (itemId.isBlank()) return queue
+    return queue.filterNot { it.id == itemId }
+  }
+
+  /** Returns (nextItemOrNull, remainingQueue) without looping back to previous items. */
+  fun popNext(queue: List<SharedQueueItem>): Pair<SharedQueueItem?, List<SharedQueueItem>> {
+    if (queue.isEmpty()) return null to emptyList()
+    return queue.first() to queue.drop(1)
+  }
+
+  /** Compact ASCII-safe wire encoding (no nested JSON needed inside SyncJson flat objects). */
+  fun encodeWire(queue: List<SharedQueueItem>): String {
+    return queue.take(MAX_ITEMS).joinToString(separator = "\n") { item ->
+      listOf(
+        cleanField(item.id),
+        cleanField(item.title),
+        cleanField(item.channel),
+        cleanField(item.durationText),
+        cleanField(item.sourceUrl),
+        item.watchMode.name,
+        cleanField(item.addedBy),
+      ).joinToString(separator = "\t")
+    }
+  }
+
+  fun decodeWire(raw: String): List<SharedQueueItem> {
+    if (raw.isBlank()) return emptyList()
+    val seen = HashSet<String>()
+    val out = ArrayList<SharedQueueItem>(MAX_ITEMS)
+    for (line in raw.split('\n')) {
+      if (line.isBlank() || out.size >= MAX_ITEMS) continue
+      val parts = line.split('\t')
+      val id = parts.getOrNull(0)?.trim().orEmpty()
+      if (id.isEmpty() || !seen.add(id)) continue
+      val modeName = parts.getOrNull(5)?.trim().orEmpty()
+      val mode = WatchMode.entries.firstOrNull { it.name == modeName } ?: WatchMode.YOUTUBE
+      out.add(
+        SharedQueueItem(
+          id = id,
+          title = parts.getOrNull(1)?.trim().orEmpty().ifBlank { id },
+          channel = parts.getOrNull(2)?.trim().orEmpty(),
+          durationText = parts.getOrNull(3)?.trim().orEmpty(),
+          sourceUrl = parts.getOrNull(4)?.trim().orEmpty(),
+          watchMode = mode,
+          addedBy = parts.getOrNull(6)?.trim().orEmpty(),
+        ),
+      )
+    }
+    return out
+  }
+
+  private fun cleanField(value: String): String =
+    value.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim()
 }
 
 @Immutable
@@ -156,6 +257,10 @@ data class ChatMessage(
   val replyToText: String? = null,
   val reactions: Map<String, String> = emptyMap(),
   val sceneTimestampMs: Long? = null,
+  val isEdited: Boolean = false,
+  val isUnsent: Boolean = false,
+  val effect: MessageEffect = MessageEffect.NONE,
+  val doodleBase64: String? = null,
 )
 
 /**

@@ -50,7 +50,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -60,9 +60,14 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,11 +95,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -106,7 +117,13 @@ import com.example.cinema.QuickRepliesCodec
 import com.example.cinema.SpoilerChatCodec
 import com.example.model.ChatMessage
 import com.example.model.ChatReactionReducer
+import com.example.model.JumboEmojiDetector
+import com.example.model.MessageEffect
 import com.example.model.MessageStatus
+import com.example.model.ProChatReducer
+import com.example.model.ProQuickChip
+import com.example.model.TimestampParser
+import com.example.model.UNSENT_PLACEHOLDER
 import com.example.ui.theme.CinemaCoral
 import com.example.ui.theme.GlassChatSurface
 import com.example.ui.theme.GlassPillSurface
@@ -128,7 +145,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 val QUICK_CHAT_PILLS = QuickRepliesCodec.DEFAULTS
-val CHAT_REACTION_EMOJIS = listOf("❤️", "😂", "😮", "😢", "🔥", "👍")
+val CHAT_REACTION_EMOJIS = listOf("❤️", "😂", "🔥", "😮", "😢", "👍")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -149,16 +166,31 @@ fun ChatDrawerOverlay(
   onSendReply: (String, Boolean, ChatMessage?) -> Unit = { txt, sp, _ ->
     onSendSpoilerMessage(txt, sp)
   },
+  onSendWithEffect: (String, Boolean, ChatMessage?, MessageEffect) -> Unit = { txt, sp, rep, _ ->
+    onSendReply(txt, sp, rep)
+  },
   onSendReaction: (String) -> Unit,
   onReactToMessage: (String, String) -> Unit = { _, _ -> },
   onTagScene: () -> Unit = {},
   onJumpToScene: (Long) -> Unit = {},
   onCreatePoll: (question: String, optionA: String, optionB: String) -> Unit = { _, _, _ -> },
   onTypingChanged: (Boolean) -> Unit = {},
+  pinnedMessageId: String? = null,
+  onPinMessage: (String?) -> Unit = {},
+  onEditMessage: (String, String) -> Unit = { _, _ -> },
+  onUnsendMessage: (String) -> Unit = {},
+  onGetCurrentPositionMs: (() -> Long)? = null,
+  onOpenDoodlePad: (() -> Unit)? = null,
+  onQuickProChipTap: ((ProQuickChip) -> Unit)? = null,
+  onSendSyncPulse: (() -> Unit)? = null,
+  myStarRating: Int = 0,
+  partnerStarRating: Int = 0,
+  onSubmitLiveRating: ((Int) -> Unit)? = null,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
+  var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
   var extrasTrayOpen by remember { mutableStateOf(false) }
   var focusRequestTick by remember { mutableIntStateOf(0) }
   var highlightedMsgId by remember { mutableStateOf<String?>(null) }
@@ -352,6 +384,15 @@ fun ChatDrawerOverlay(
           }
         }
 
+        val pinnedMsg = remember(messages, pinnedMessageId) {
+          ProChatReducer.findPinnedMessage(messages, pinnedMessageId)
+        }
+        PinnedMessageStrip(
+          pinnedMessage = pinnedMsg,
+          onJumpToPinned = { targetId -> jumpToQuotedMessage(targetId) },
+          onUnpin = { onPinMessage(null) },
+        )
+
         // Bottom-anchored messages list + floating "↓ Latest" pill
         Box(
           modifier = Modifier
@@ -374,18 +415,18 @@ fun ChatDrawerOverlay(
                   contentAlignment = Alignment.Center,
                 ) {
                   Text(
-                    text = "Double-tap to ❤️, long-press to react,\nor swipe right to reply.",
+                    text = "Double-tap to ❤️, long-press for menu,\nor swipe right to reply.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
               }
             }
-            items(
+            itemsIndexed(
               items = reversedMessages,
-              key = { it.id },
-              contentType = { if (it.isSystem) "sys" else "msg" },
-            ) { msg ->
+              key = { idx, item -> "d_${idx}_${item.id}" },
+              contentType = { _, item -> if (item.isSystem) "sys" else "msg" },
+            ) { _, msg ->
               ChatBubble(
                 msg = msg,
                 isLatestMine = msg.isMine && msg.id == latestMineId,
@@ -399,6 +440,11 @@ fun ChatDrawerOverlay(
                 onQuoteClick = { targetId -> jumpToQuotedMessage(targetId) },
                 onReact = onReactToMessage,
                 onJumpToScene = onJumpToScene,
+                onPinMessage = { targetId ->
+                  onPinMessage(if (pinnedMessageId == targetId) null else targetId)
+                },
+                onRequestEdit = { target -> editingMessage = target },
+                onUnsendMessage = onUnsendMessage,
               )
             }
           }
@@ -542,39 +588,101 @@ fun ChatDrawerOverlay(
             }
           }
 
-          PartnerTypingPill(
-            partnerName = partnerName,
-            visible = partnerIsTyping && visible,
-            isAppInForeground = isAppInForeground,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-          )
+            if (onSendSyncPulse != null || onSubmitLiveRating != null) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                if (onSendSyncPulse != null) {
+                  Surface(
+                    onClick = {
+                      onSendSyncPulse()
+                      extrasTrayOpen = false
+                    },
+                    color = CinemaCoral.copy(alpha = 0.16f),
+                    border = BorderStroke(0.8.dp, CinemaCoral.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("send_sync_pulse_chip"),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 12.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      Icon(Icons.Rounded.Favorite, contentDescription = "Send sync pulse", tint = CinemaCoral, modifier = Modifier.size(16.dp))
+                      Text("💞 Sync Pulse (5s)", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                  }
+                }
+                if (onSubmitLiveRating != null) {
+                  LiveStarRatingCard(
+                    myRating = myStarRating,
+                    partnerRating = partnerStarRating,
+                    partnerName = partnerName,
+                    onSelectRating = onSubmitLiveRating,
+                  )
+                }
+              }
+            }
 
-          CinemaTypingBar(
-            quickReplies = quickReplies,
-            hasAudioPermission = hasAudioPermission,
-            onRequestAudioPermission = onRequestAudioPermission,
-            onSend = { text, isSpoiler ->
-              onSendReply(text, isSpoiler, replyingTo)
-              replyingTo = null
-            },
-            onQuickReplyTap = { phrase ->
-              onSendReply(phrase, false, replyingTo)
-              replyingTo = null
-            },
-            onTypingChanged = onTypingChanged,
-            applyImePadding = false,
-            showQuickReplies = false,
-            extrasTrayOpen = extrasTrayOpen,
-            onToggleExtrasTray = { extrasTrayOpen = !extrasTrayOpen },
-            onInputFocused = { extrasTrayOpen = false },
-            replyingTo = replyingTo,
-            onCancelReply = { replyingTo = null },
-            focusRequestTick = focusRequestTick,
-            modifier = Modifier.padding(bottom = 8.dp),
-          )
+            PartnerTypingPill(
+              partnerName = partnerName,
+              visible = partnerIsTyping && visible,
+              isAppInForeground = isAppInForeground,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+            )
+
+            CinemaTypingBar(
+              quickReplies = quickReplies,
+              hasAudioPermission = hasAudioPermission,
+              onRequestAudioPermission = onRequestAudioPermission,
+              onSend = { text, isSpoiler ->
+                onSendReply(text, isSpoiler, replyingTo)
+                replyingTo = null
+              },
+              onSendWithEffect = { text, isSpoiler, effect ->
+                onSendWithEffect(text, isSpoiler, replyingTo, effect)
+                replyingTo = null
+              },
+              onQuickReplyTap = { phrase ->
+                onSendReply(phrase, false, replyingTo)
+                replyingTo = null
+              },
+              onTypingChanged = onTypingChanged,
+              applyImePadding = false,
+              showQuickReplies = false,
+              extrasTrayOpen = extrasTrayOpen,
+              onToggleExtrasTray = { extrasTrayOpen = !extrasTrayOpen },
+              onInputFocused = { extrasTrayOpen = false },
+              replyingTo = replyingTo,
+              onCancelReply = { replyingTo = null },
+              focusRequestTick = focusRequestTick,
+              onGetCurrentPositionMs = onGetCurrentPositionMs,
+              onOpenDoodlePad = onOpenDoodlePad,
+              onQuickProChipTap = onQuickProChipTap,
+              modifier = Modifier.padding(bottom = 8.dp),
+            )
+          }
         }
       }
     }
+
+  val targetEdit = editingMessage
+  if (targetEdit != null) {
+    InlineEditMessageDialog(
+      initialText = if (SpoilerChatCodec.isSpoiler(targetEdit.text)) {
+        SpoilerChatCodec.revealText(targetEdit.text)
+      } else {
+        targetEdit.text
+      },
+      onDismiss = { editingMessage = null },
+      onConfirm = { updatedText ->
+        onEditMessage(targetEdit.id, updatedText)
+        editingMessage = null
+      },
+    )
   }
 }
 
@@ -695,6 +803,9 @@ internal fun ChatBubble(
   onQuoteClick: ((String) -> Unit)? = null,
   onReact: ((String, String) -> Unit)? = null,
   onJumpToScene: ((Long) -> Unit)? = null,
+  onPinMessage: ((String) -> Unit)? = null,
+  onRequestEdit: ((ChatMessage) -> Unit)? = null,
+  onUnsendMessage: ((String) -> Unit)? = null,
 ) {
   if (msg.isSystem) {
     Box(
@@ -717,11 +828,31 @@ internal fun ChatBubble(
     return
   }
 
-  val isSpoiler = remember(msg.text) { SpoilerChatCodec.isSpoiler(msg.text) }
+  val isSpoiler = remember(msg.text, msg.isUnsent) { !msg.isUnsent && SpoilerChatCodec.isSpoiler(msg.text) }
   var revealed by remember(msg.id) { mutableStateOf(msg.isMine) }
   var showReactionBar by remember(msg.id) { mutableStateOf(false) }
   var heartBurstTick by remember(msg.id) { mutableIntStateOf(0) }
-  val displayText = if (isSpoiler) SpoilerChatCodec.revealText(msg.text) else msg.text
+  val displayText = if (msg.isUnsent) UNSENT_PLACEHOLDER else if (isSpoiler) SpoilerChatCodec.revealText(msg.text) else msg.text
+  val isJumboEmoji = remember(displayText, isSpoiler, msg.isUnsent, msg.doodleBase64) {
+    !msg.isUnsent && !isSpoiler && msg.doodleBase64.isNullOrBlank() &&
+      JumboEmojiDetector.isJumboEmojiOnly(displayText)
+  }
+  val hasDoodle = !msg.isUnsent && !msg.doodleBase64.isNullOrBlank()
+  val shoutShake = remember(msg.id) { Animatable(0f) }
+  val whisperAlpha = remember(msg.id) { Animatable(if (msg.effect == MessageEffect.WHISPER) 0f else 1f) }
+  val clipboardManager = LocalClipboardManager.current
+
+  LaunchedEffect(msg.id, msg.effect) {
+    if (msg.effect == MessageEffect.SHOUT) {
+      // Single 300ms horizontal micro-shake
+      val steps = listOf(-6f, 6f, -4f, 4f, -2f, 0f)
+      for (dx in steps) {
+        shoutShake.animateTo(dx, tween(50))
+      }
+    } else if (msg.effect == MessageEffect.WHISPER) {
+      whisperAlpha.animateTo(1f, tween(450))
+    }
+  }
   val timeLabel = remember(msg.timestampMs) {
     if (msg.timestampMs > 0L) {
       SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestampMs))
@@ -757,63 +888,57 @@ internal fun ChatBubble(
     }
   }
 
-  val entryProgress = remember(msg.id) { Animatable(0f) }
-  LaunchedEffect(msg.id) {
-    entryProgress.animateTo(
-      targetValue = 1f,
-      animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-    )
-  }
-
   val bubbleShape = remember(msg.isMine) {
     RoundedCornerShape(
       topStart = 18.dp,
       topEnd = 18.dp,
-      bottomStart = if (msg.isMine) 18.dp else 6.dp,
-      bottomEnd = if (msg.isMine) 6.dp else 18.dp,
+      bottomStart = if (msg.isMine) 18.dp else 5.dp,
+      bottomEnd = if (msg.isMine) 5.dp else 18.dp,
     )
   }
-  val partnerBg = if (isSpoiler && !revealed) {
-    MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
-  } else {
-    Color(0xFF131A27)
+  val spoilerPurple = Color(0xFFC084FC)
+  val partnerBg = when {
+    msg.isUnsent -> OledSurfaceElevated.copy(alpha = 0.55f)
+    isSpoiler && !revealed -> Color(0xFF2B1B47)
+    msg.effect == MessageEffect.SHOUT -> Color(0xFF3A1A26)
+    msg.effect == MessageEffect.WHISPER -> Color(0xFF141B2D)
+    else -> OledSurfaceElevated
   }
   val highlightOverlay by animateColorAsState(
     targetValue = if (isHighlighted) SyncCyan.copy(alpha = 0.28f) else Color.Transparent,
     animationSpec = tween(durationMillis = 220),
     label = "bubble_highlight",
   )
-  val ownBrush = remember(isSpoiler, revealed) {
-    if (isSpoiler && !revealed) {
-      Brush.linearGradient(listOf(Color(0x33FB7185), Color(0x28FB7185)))
-    } else {
-      Brush.linearGradient(
+  val ownBrush = remember(isSpoiler, revealed, msg.isUnsent, msg.effect) {
+    when {
+      msg.isUnsent -> Brush.linearGradient(listOf(Color(0x551A2030), Color(0x551A2030)))
+      isSpoiler && !revealed -> Brush.linearGradient(listOf(Color(0xFF4C1D95), Color(0xFF6D28D9)))
+      msg.effect == MessageEffect.SHOUT -> Brush.linearGradient(listOf(Color(0xFF9F1239), Color(0xFFBE123C)))
+      msg.effect == MessageEffect.WHISPER -> Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF1E1B4B)))
+      else -> Brush.linearGradient(
         listOf(
-          IndigoAccent.copy(alpha = 0.38f),
+          IndigoAccent.copy(alpha = 0.36f),
           VioletAccent.copy(alpha = 0.28f),
         ),
       )
     }
   }
   val borderStroke = BorderStroke(
-    width = if (msg.isMine) 0.8.dp else 0.6.dp,
+    width = if (msg.effect == MessageEffect.SHOUT) 1.2.dp else 0.8.dp,
     color = when {
       isHighlighted -> SyncCyan.copy(alpha = 0.9f)
-      isSpoiler && !revealed -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+      isSpoiler && !revealed -> spoilerPurple.copy(alpha = 0.85f)
+      msg.effect == MessageEffect.SHOUT -> Color(0xFFFB7185)
+      msg.effect == MessageEffect.WHISPER -> IndigoAccent.copy(alpha = 0.38f)
       msg.isMine -> IndigoAccent.copy(alpha = 0.45f)
-      else -> Color.White.copy(alpha = 0.08f)
+      else -> OledBorder
     },
   )
 
-  val swipeEnabled = onRequestReply != null
+  val swipeEnabled = onRequestReply != null && !msg.isUnsent
   Box(
     modifier = Modifier
       .fillMaxWidth()
-      .graphicsLayer {
-        alpha = entryProgress.value
-        translationY = (1f - entryProgress.value) * 10f
-      }
-      .padding(bottom = if (groupedReactions.isNotEmpty()) 18.dp else 0.dp)
       .then(
         if (swipeEnabled) {
           Modifier.pointerInput(msg.id) {
@@ -928,9 +1053,9 @@ internal fun ChatBubble(
       )
 
       Box(contentAlignment = if (msg.isMine) Alignment.BottomStart else Alignment.BottomEnd) {
-        // Anchored floating reaction capsule popup on long-press
-        if (showReactionBar) {
-          val yOffsetPx = remember(density) { with(density) { (-58).dp.roundToPx() } }
+        // Anchored floating Pro Long-Press menu (6 emojis + Reply, Copy, Pin, Edit, Unsend)
+        if (showReactionBar && !msg.isUnsent) {
+          val yOffsetPx = remember(density) { with(density) { (-98).dp.roundToPx() } }
           Popup(
             alignment = if (msg.isMine) Alignment.TopEnd else Alignment.TopStart,
             offset = IntOffset(0, yOffsetPx),
@@ -939,6 +1064,8 @@ internal fun ChatBubble(
           ) {
             ReactionPickerCapsule(
               selectedEmoji = myReactionEmoji,
+              isMine = msg.isMine,
+              canEdit = msg.isMine && !hasDoodle,
               onSelectEmoji = { emoji ->
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 if (emoji == "❤️") heartBurstTick++
@@ -953,40 +1080,70 @@ internal fun ChatBubble(
               } else {
                 null
               },
+              onCopyClick = {
+                clipboardManager.setText(AnnotatedString(displayText))
+                showReactionBar = false
+              },
+              onPinClick = if (onPinMessage != null) {
+                {
+                  onPinMessage(latestMsg.id)
+                  showReactionBar = false
+                }
+              } else {
+                null
+              },
+              onEditClick = if (msg.isMine && !hasDoodle && onRequestEdit != null) {
+                {
+                  onRequestEdit(latestMsg)
+                  showReactionBar = false
+                }
+              } else {
+                null
+              },
+              onUnsendClick = if (msg.isMine && onUnsendMessage != null) {
+                {
+                  onUnsendMessage(latestMsg.id)
+                  showReactionBar = false
+                }
+              } else {
+                null
+              },
             )
           }
         }
 
         Surface(
           color = Color.Transparent,
-          border = borderStroke,
+          border = if (isJumboEmoji || hasDoodle) null else borderStroke,
           shape = bubbleShape,
           modifier = Modifier
             .widthIn(max = 256.dp)
+            .graphicsLayer {
+              translationX = shoutShake.value * density.density
+              alpha = whisperAlpha.value
+            }
             .clip(bubbleShape)
             .then(
-              if (msg.isMine) {
-                Modifier.background(brush = ownBrush, shape = bubbleShape)
-              } else {
-                Modifier.background(color = partnerBg, shape = bubbleShape)
+              when {
+                isJumboEmoji || hasDoodle -> Modifier
+                msg.isMine -> Modifier.background(brush = ownBrush, shape = bubbleShape)
+                else -> Modifier.background(color = partnerBg, shape = bubbleShape)
               },
             )
             .background(color = highlightOverlay, shape = bubbleShape)
             .combinedClickable(
               onClick = { if (isSpoiler) revealed = !revealed },
               onDoubleClick = {
-                if (latestOnReact != null) {
+                if (!msg.isUnsent && latestOnReact != null) {
                   haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   heartBurstTick++
                   latestOnReact?.invoke(latestMsg.id, "❤️")
                 }
               },
               onLongClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                if (latestOnReact != null) {
+                if (!msg.isUnsent) {
+                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                   showReactionBar = true
-                } else {
-                  latestOnRequestReply?.invoke(latestMsg)
                 }
               },
             )
@@ -1074,17 +1231,101 @@ internal fun ChatBubble(
               }
             }
 
-            Text(
-              text = if (isSpoiler && !revealed) "🙈 Spoiler — Tap to Reveal" else displayText,
-              style = MaterialTheme.typography.bodySmall,
-              color = if (isSpoiler && !revealed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            )
+            if (hasDoodle) {
+              DoodleStickerImage(base64 = msg.doodleBase64.orEmpty())
+            } else if (isSpoiler && !revealed) {
+              Text(
+                text = "🔒 Tap to reveal ✨",
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color(0xFFE9D5FF),
+              )
+            } else if (isJumboEmoji) {
+              Text(
+                text = displayText,
+                fontSize = 36.sp,
+                lineHeight = 42.sp,
+              )
+            } else if (msg.isUnsent) {
+              Text(
+                text = UNSENT_PLACEHOLDER,
+                style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+              )
+            } else {
+              val tokens = remember(displayText) { TimestampParser.findTokens(displayText) }
+              if (tokens.isEmpty() || onJumpToScene == null) {
+                Text(
+                  text = (if (msg.effect == MessageEffect.CINEMA_FLOAT) "🎬 " else "") + displayText,
+                  style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (msg.effect == MessageEffect.SHOUT) FontWeight.Bold else FontWeight.Normal,
+                    fontStyle = if (msg.effect == MessageEffect.WHISPER) FontStyle.Italic else FontStyle.Normal,
+                  ),
+                  color = if (msg.effect == MessageEffect.WHISPER) Color(0xFFC7D2FE) else MaterialTheme.colorScheme.onSurface,
+                )
+              } else {
+                val linkAnnotated = remember(displayText, tokens) {
+                  buildAnnotatedString {
+                    append(displayText)
+                    tokens.forEach { t ->
+                      addStyle(
+                        SpanStyle(
+                          color = Color(0xFFC084FC),
+                          fontWeight = FontWeight.Bold,
+                          textDecoration = TextDecoration.Underline,
+                        ),
+                        start = t.start,
+                        end = t.end,
+                      )
+                    }
+                  }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(
+                    text = linkAnnotated,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                      fontWeight = if (msg.effect == MessageEffect.SHOUT) FontWeight.Bold else FontWeight.Normal,
+                      fontStyle = if (msg.effect == MessageEffect.WHISPER) FontStyle.Italic else FontStyle.Normal,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tokens.take(3).forEach { tok ->
+                      Surface(
+                        onClick = { onJumpToScene(tok.positionMs) },
+                        color = Color(0xFF3B1D68),
+                        border = BorderStroke(0.7.dp, Color(0xFFC084FC).copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.heightIn(min = 32.dp),
+                      ) {
+                        Text(
+                          text = "⏱ ${tok.raw.removePrefix("@").trim()}",
+                          color = Color(0xFFE9D5FF),
+                          fontSize = 10.5.sp,
+                          fontWeight = FontWeight.SemiBold,
+                          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
             Spacer(Modifier.height(2.dp))
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(4.dp),
               modifier = Modifier.align(Alignment.End),
             ) {
+              if (msg.isEdited && !msg.isUnsent) {
+                Text(
+                  text = "edited",
+                  style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.5.sp,
+                    fontStyle = FontStyle.Italic,
+                  ),
+                  color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                )
+              }
               if (timeLabel.isNotEmpty()) {
                 Text(
                   text = timeLabel,
@@ -1092,7 +1333,7 @@ internal fun ChatBubble(
                   color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                 )
               }
-              if (msg.isMine) {
+              if (msg.isMine && !msg.isUnsent) {
                 val isSeen = msg.status == MessageStatus.SEEN
                 Text(
                   text = when {
@@ -1153,64 +1394,63 @@ internal fun ChatBubble(
           }
         }
 
-        // Overlapping animated reaction pills at bottom corner of bubble
-        if (groupedReactions.isNotEmpty()) {
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-              .offset(
-                x = if (msg.isMine) (-4).dp else 4.dp,
-                y = 16.dp,
-              )
-              .testTag("reaction_pills_${msg.id}"),
-          ) {
-            groupedReactions.forEach { (emoji, count) ->
-              val isMineReaction = myReactionEmoji == emoji
-              AnimatedVisibility(
-                visible = true,
-                enter = scaleIn(
-                  animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium,
-                  ),
-                ) + fadeIn(tween(120)),
-                exit = scaleOut(tween(100)) + fadeOut(tween(100)),
+      }
+
+      // Zero-overlap reaction pills cleanly BELOW the bubble inside the outer vertical Column!
+      if (groupedReactions.isNotEmpty() && !msg.isUnsent) {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          modifier = Modifier
+            .padding(top = 4.dp, start = 4.dp, end = 4.dp)
+            .align(if (msg.isMine) Alignment.End else Alignment.Start)
+            .testTag("reaction_pills_${msg.id}"),
+        ) {
+          groupedReactions.forEach { (emoji, count) ->
+            val isMineReaction = myReactionEmoji == emoji
+            AnimatedVisibility(
+              visible = true,
+              enter = scaleIn(
+                animationSpec = spring(
+                  dampingRatio = Spring.DampingRatioMediumBouncy,
+                  stiffness = Spring.StiffnessMedium,
+                ),
+              ) + fadeIn(tween(120)),
+              exit = scaleOut(tween(100)) + fadeOut(tween(100)),
+            ) {
+              Surface(
+                onClick = {
+                  if (latestOnReact != null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    latestOnReact?.invoke(latestMsg.id, emoji)
+                  }
+                },
+                enabled = onReact != null,
+                color = OledSurfaceElevated,
+                border = BorderStroke(
+                  width = 0.9.dp,
+                  color = if (isMineReaction) SyncCyan else OledBorder,
+                ),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .heightIn(min = 24.dp)
+                  .testTag("reaction_pill_${msg.id}_$emoji"),
               ) {
-                Surface(
-                  onClick = {
-                    if (latestOnReact != null) {
-                      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                      latestOnReact?.invoke(latestMsg.id, emoji)
-                    }
-                  },
-                  enabled = onReact != null,
-                  color = OledSurfaceElevated,
-                  border = BorderStroke(
-                    width = 0.9.dp,
-                    color = if (isMineReaction) SyncCyan else OledBorder,
-                  ),
-                  shape = RoundedCornerShape(999.dp),
-                  modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .heightIn(min = 24.dp)
-                    .testTag("reaction_pill_${msg.id}_$emoji"),
+                Row(
+                  modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                  Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                  ) {
-                    Text(text = emoji, fontSize = 12.sp)
-                    if (count > 1) {
-                      Text(
-                        text = count.toString(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                          fontSize = 10.sp,
-                          fontWeight = FontWeight.Bold,
-                        ),
-                        color = if (isMineReaction) SyncCyan else MaterialTheme.colorScheme.onSurface,
-                      )
-                    }
+                  Text(text = emoji, fontSize = 12.sp)
+                  if (count > 1) {
+                    Text(
+                      text = count.toString(),
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                      ),
+                      color = if (isMineReaction) SyncCyan else MaterialTheme.colorScheme.onSurface,
+                    )
                   }
                 }
               }
@@ -1225,8 +1465,14 @@ internal fun ChatBubble(
 @Composable
 private fun ReactionPickerCapsule(
   selectedEmoji: String?,
+  isMine: Boolean,
+  canEdit: Boolean,
   onSelectEmoji: (String) -> Unit,
   onReplyClick: (() -> Unit)?,
+  onCopyClick: () -> Unit,
+  onPinClick: (() -> Unit)?,
+  onEditClick: (() -> Unit)?,
+  onUnsendClick: (() -> Unit)?,
 ) {
   var revealed by remember { mutableStateOf(false) }
   LaunchedEffect(Unit) { revealed = true }
@@ -1234,82 +1480,99 @@ private fun ReactionPickerCapsule(
   Surface(
     color = OledSurfaceElevated,
     border = BorderStroke(0.9.dp, OledBorder),
-    shape = RoundedCornerShape(999.dp),
+    shape = RoundedCornerShape(18.dp),
     shadowElevation = 10.dp,
     modifier = Modifier.testTag("reaction_picker_capsule"),
   ) {
-    Row(
-      modifier = Modifier
-        .horizontalScroll(rememberScrollState())
-        .padding(horizontal = 4.dp, vertical = 2.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      CHAT_REACTION_EMOJIS.forEachIndexed { idx, emoji ->
-        val isSelected = selectedEmoji == emoji
-        var itemVisible by remember(emoji) { mutableStateOf(false) }
-        LaunchedEffect(revealed) {
-          if (revealed) {
-            delay(idx * 28L)
-            itemVisible = true
+    Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        CHAT_REACTION_EMOJIS.forEachIndexed { idx, emoji ->
+          val isSelected = selectedEmoji == emoji
+          var itemVisible by remember(emoji) { mutableStateOf(false) }
+          LaunchedEffect(revealed) {
+            if (revealed) {
+              delay(idx * 24L)
+              itemVisible = true
+            }
+          }
+          val scale by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (itemVisible) 1f else 0.35f,
+            animationSpec = spring(
+              dampingRatio = Spring.DampingRatioMediumBouncy,
+              stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "react_stagger_$idx",
+          )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .size(40.dp)
+              .clip(CircleShape)
+              .background(if (isSelected) SyncCyan.copy(alpha = 0.22f) else Color.Transparent)
+              .clickable { onSelectEmoji(emoji) }
+              .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (itemVisible) 1f else 0f
+              }
+              .testTag("pick_reaction_$emoji"),
+          ) {
+            Text(text = emoji, fontSize = 20.sp)
           }
         }
-        val scale by androidx.compose.animation.core.animateFloatAsState(
-          targetValue = if (itemVisible) 1f else 0.35f,
-          animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-          ),
-          label = "react_stagger_$idx",
-        )
-        Box(
-          contentAlignment = Alignment.Center,
-          modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(if (isSelected) SyncCyan.copy(alpha = 0.22f) else Color.Transparent)
-            .clickable { onSelectEmoji(emoji) }
-            .graphicsLayer {
-              scaleX = scale
-              scaleY = scale
-              alpha = if (itemVisible) 1f else 0f
-            }
-            .testTag("pick_reaction_$emoji"),
-        ) {
-          Text(text = emoji, fontSize = 20.sp)
-        }
       }
-      if (onReplyClick != null) {
-        Box(
-          modifier = Modifier
-            .width(1.dp)
-            .height(22.dp)
-            .background(OledBorder),
-        )
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-          modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onReplyClick)
-            .padding(horizontal = 10.dp)
-            .testTag("reaction_bar_reply_button"),
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Rounded.Reply,
-            contentDescription = "Reply to message",
-            tint = SyncCyan,
-            modifier = Modifier.size(16.dp),
-          )
-          Text(
-            text = "Reply",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = SyncCyan,
-          )
+
+      // Action row: Reply | Copy | Pin | (Own: Edit | Unsend)
+      Row(
+        modifier = Modifier
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        if (onReplyClick != null) {
+          ProMenuActionChip(Icons.AutoMirrored.Rounded.Reply, "Reply", SyncCyan, onReplyClick, "reaction_bar_reply_button")
+        }
+        ProMenuActionChip(Icons.Rounded.ContentCopy, "Copy", Color.White, onCopyClick, "menu_copy_button")
+        if (onPinClick != null) {
+          ProMenuActionChip(Icons.Rounded.PushPin, "Pin", Color(0xFFC084FC), onPinClick, "menu_pin_button")
+        }
+        if (isMine && canEdit && onEditClick != null) {
+          ProMenuActionChip(Icons.Rounded.Edit, "Edit", IndigoAccent, onEditClick, "menu_edit_button")
+        }
+        if (isMine && onUnsendClick != null) {
+          ProMenuActionChip(Icons.Rounded.DeleteOutline, "Unsend", CinemaCoral, onUnsendClick, "menu_unsend_button")
         }
       }
     }
+  }
+}
+
+@Composable
+private fun ProMenuActionChip(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  label: String,
+  tint: Color,
+  onClick: () -> Unit,
+  tag: String,
+) {
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+    modifier = Modifier
+      .heightIn(min = 40.dp)
+      .minimumInteractiveComponentSize()
+      .clip(RoundedCornerShape(10.dp))
+      .clickable(onClick = onClick)
+      .padding(horizontal = 8.dp, vertical = 4.dp)
+      .testTag(tag),
+  ) {
+    Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(15.dp))
+    Text(label, color = tint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
   }
 }
 

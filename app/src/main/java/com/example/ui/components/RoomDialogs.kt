@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -149,7 +150,7 @@ fun RoomSetupDialog(
                 WatchMode.LOCAL -> Icons.Rounded.Movie
                 WatchMode.YOUTUBE -> Icons.Rounded.PlayCircle
                 WatchMode.DIRECT_URL -> Icons.Rounded.Link
-                WatchMode.WEB_PAGE -> Icons.Rounded.Link
+                WatchMode.WEB_PAGE -> Icons.Rounded.Public
               }
               Icon(icon, contentDescription = null)
             },
@@ -164,7 +165,6 @@ fun RoomSetupDialog(
 
       // Media Source Input
       when (watchMode) {
-        WatchMode.WEB_PAGE -> Unit
         WatchMode.LOCAL -> {
           OutlinedButton(
             onClick = onPickLocalMovie,
@@ -313,6 +313,22 @@ fun RoomSetupDialog(
             modifier = Modifier.testTag("room_paste_direct_chip"),
           )
         }
+        WatchMode.WEB_PAGE -> {
+          OutlinedTextField(
+            value = linkInput,
+            onValueChange = {
+              linkInput = it
+              errorText = ""
+            },
+            label = { Text("Web Movie Page URL") },
+            placeholder = { Text("https://example.com/movie-page") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("web_page_url_input"),
+          )
+        }
       }
 
       if (!isSolo) {
@@ -443,7 +459,8 @@ fun RoomSetupDialog(
           val resolvedTitle = when (watchMode) {
             WatchMode.LOCAL -> pickedMovieTitle.ifBlank { "Local Movie" }
             WatchMode.YOUTUBE -> "YouTube ($resolvedRef)"
-            WatchMode.DIRECT_URL, WatchMode.WEB_PAGE -> linkInput.substringAfterLast('/').substringBefore('?').ifBlank { "Web Stream" }
+            WatchMode.DIRECT_URL -> linkInput.substringAfterLast('/').substringBefore('?').ifBlank { "Direct Stream" }
+            WatchMode.WEB_PAGE -> linkInput.substringAfter("://").substringBefore('/').ifBlank { "Shared Web Page" }
           }
 
           if (!isJoin || resolvedRef.isNotBlank() || watchMode != WatchMode.LOCAL) {

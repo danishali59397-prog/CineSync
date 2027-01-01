@@ -124,10 +124,10 @@ class CineSyncV5UnitTest {
     assertTrue(tracker.acceptRemotePlaybackCommand("peer_2", 1L))
     assertFalse(tracker.acceptRemotePlaybackCommand("peer_2", 1L))
 
-    // Suppress window for YouTube/Exo callbacks (1800ms)
+    // Suppress window for YouTube/Exo callbacks (2000ms)
     tracker.suppressLocalEventsFor(PartnerPresenceTracker.REMOTE_SYNC_SUPPRESS_MS, nowMs = 10_000L)
-    assertTrue(tracker.isLocalEventSuppressed(nowMs = 11_799L))
-    assertFalse(tracker.isLocalEventSuppressed(nowMs = 11_800L))
+    assertTrue(tracker.isLocalEventSuppressed(nowMs = 11_999L))
+    assertFalse(tracker.isLocalEventSuppressed(nowMs = 12_000L))
   }
 
   @Test
