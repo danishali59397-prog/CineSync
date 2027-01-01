@@ -344,3 +344,35 @@ object PlaybackSourceRouter {
       errorCode == ERROR_CODE_IO_BAD_HTTP_STATUS
   }
 }
+
+/**
+ * Pure-JVM fast ad, pop-under, analytics, and tracker blocker for WEB_PAGE WebViews.
+ * Never blocks video/HLS media requests (`.m3u8`, `.ts`, `.m4s`, `.mp4`, `.mkv`, `.webm`).
+ */
+object WebAdBlocker {
+  private val MEDIA_EXTENSIONS = listOf(".m3u8", ".ts", ".m4s", ".mp4", ".mkv", ".webm")
+  private val BLOCKED_PATTERNS = listOf(
+    "doubleclick.net",
+    "googlesyndication.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "exoclick.com",
+    "adsterra.com",
+    "juicyads.com",
+    "clickadu.com",
+    "yandex.ru/metrika",
+    "facebook.net/tr",
+  )
+
+  fun shouldBlock(rawUrl: String): Boolean {
+    val clean = rawUrl.trim()
+    if (clean.isEmpty()) return false
+    val lower = clean.lowercase()
+    val pathOnly = lower.substringBefore('?').substringBefore('#')
+    if (MEDIA_EXTENSIONS.any { pathOnly.endsWith(it) }) return false
+    return BLOCKED_PATTERNS.any { lower.contains(it) }
+  }
+}

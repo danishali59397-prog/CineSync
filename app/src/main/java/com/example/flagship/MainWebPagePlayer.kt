@@ -11,31 +11,46 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
 
 private val BLOCKED_MAIN_SCHEMES = listOf("intent://", "market://", "tel:", "mailto:", "sms:", "whatsapp://")
 private val BLOCKED_MAIN_AD_HOSTS = listOf("doubleclick.net", "popads.", "popcash.", "propellerads.", "adsterra.", "exoclick.")
 
 /**
  * Main-screen WebView player for `WatchMode.WEB_PAGE` (e.g. https://hdplay4u.net/watch/...).
- * - Uses hardware acceleration (`LAYER_TYPE_HARDWARE`), `onResume()`, `resumeTimers()`,
- *   and native Chromium media streaming (`shouldInterceptRequest` returns `null`).
- * - Isolates the movie player container to fill `100vw x 100vh`, locks page scrolling,
- *   and preserves `pointer-events: auto` on all internal buttons (Resume, From start, Play, HIN, CC).
- * - Supports `WebChromeClient.onShowCustomView` / `onHideCustomView`.
- * - Tracks [loadedUrl] so recompositions never reload the page.
+ * - Blocks ad/tracker/pop-under domains via [WebAdBlocker] while returning `null` for all
+ *   normal and media/HLS requests so Chromium streams natively at full speed.
+ * - Uses hardware acceleration (`LAYER_TYPE_HARDWARE`), `offscreenPreRaster = true`,
+ *   `RenderPriority.HIGH`, `onResume()`, and `resumeTimers()`.
+ * - Skips scroll-lock/pinning on Cloudflare/security verification challenge pages.
+ * - Shows a thin 2.dp top loading bar (< 100%) and subtle "Loading movie..." pill (< 70%).
+ * - Provides a compact 1-tap `↻ Reload` corner pill.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -45,6 +60,7 @@ fun MainWebPagePlayer(
 ) {
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var loadedUrl by remember { mutableStateOf<String?>(null) }
+  var loadProgress by remember { mutableIntStateOf(0) }
   var customView by remember { mutableStateOf<View?>(null) }
   var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
@@ -54,6 +70,7 @@ fun MainWebPagePlayer(
     wv.resumeTimers()
     if (url.isNotBlank() && loadedUrl != url) {
       loadedUrl = url
+      loadProgress = 5
       wv.loadUrl(url)
     }
   }
@@ -104,6 +121,9 @@ fun MainWebPagePlayer(
             useWideViewPort = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            offscreenPreRaster = true
+            @Suppress("DEPRECATION")
+            setRenderPriority(WebSettings.RenderPriority.HIGH)
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
             userAgentString = userAgentString.replace("; wv", "")
@@ -112,6 +132,10 @@ fun MainWebPagePlayer(
           CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
           webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+              loadProgress = newProgress
+            }
+
             override fun onCreateWindow(
               view: WebView?,
               isDialog: Boolean,
@@ -139,7 +163,13 @@ fun MainWebPagePlayer(
             override fun shouldInterceptRequest(
               view: WebView?,
               request: WebResourceRequest?,
-            ): WebResourceResponse? = null // Native Chromium streaming at full speed
+            ): WebResourceResponse? {
+              val reqUrl = request?.url?.toString().orEmpty()
+              if (WebAdBlocker.shouldBlock(reqUrl)) {
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+              }
+              return null // Native Chromium streaming at full speed
+            }
 
             override fun shouldOverrideUrlLoading(
               view: WebView?,
@@ -154,8 +184,7 @@ fun MainWebPagePlayer(
 
             override fun onPageFinished(view: WebView?, finishedUrl: String?) {
               super.onPageFinished(view, finishedUrl)
-              // Isolate ONLY the movie player container to 100vw x 100vh, lock scrolling,
-              // and preserve pointer-events on all internal controls (Resume, Play, HIN, CC).
+              loadProgress = 100
               val isolateJs = """
                 (function(){
                   function isChallengePage(){
@@ -199,6 +228,9 @@ fun MainWebPagePlayer(
                         }
                       }
                       if (!el) return false;
+                      if (el.tagName === 'VIDEO') {
+                        el.preload = 'auto';
+                      }
                       if (!document.getElementById('cs-lock-scroll-css')) {
                         var st = document.createElement('style');
                         st.id = 'cs-lock-scroll-css';
@@ -255,12 +287,67 @@ fun MainWebPagePlayer(
           webViewRef = this
           if (url.isNotBlank()) {
             loadedUrl = url
+            loadProgress = 5
             loadUrl(url)
           }
         }
       },
       modifier = Modifier.fillMaxSize(),
     )
+
+    // Thin non-blocking 2.dp horizontal progress bar along top edge while loading
+    if (loadProgress in 1..99) {
+      LinearProgressIndicator(
+        progress = { loadProgress / 100f },
+        color = Color(0xFF6366F1),
+        trackColor = Color(0x331E293B),
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .fillMaxWidth()
+          .height(2.dp),
+      )
+    }
+
+    // Subtle non-blocking "Loading movie..." pill until progress >= 70%
+    if (loadProgress in 1 until 70) {
+      Surface(
+        color = Color.Black.copy(alpha = 0.68f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.18f)),
+        modifier = Modifier
+          .align(Alignment.Center),
+      ) {
+        Text(
+          text = "Loading movie...",
+          color = Color.White,
+          fontSize = 11.5.sp,
+          fontWeight = FontWeight.Medium,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+      }
+    }
+
+    // Compact 1-tap Reload corner pill (TopStart so it never overlaps TopEnd Full pill)
+    Surface(
+      onClick = {
+        loadProgress = 5
+        webViewRef?.reload()
+      },
+      color = Color.Black.copy(alpha = 0.62f),
+      shape = RoundedCornerShape(12.dp),
+      border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.22f)),
+      modifier = Modifier
+        .align(Alignment.TopStart)
+        .padding(8.dp),
+    ) {
+      Text(
+        text = "↻ Reload",
+        color = Color.White,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+      )
+    }
 
     // Render fullscreen custom view if user taps the site player's own fullscreen button
     customView?.let { cv ->

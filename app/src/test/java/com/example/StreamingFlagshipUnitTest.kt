@@ -131,4 +131,18 @@ class StreamingFlagshipUnitTest {
       ),
     )
   }
+
+  @Test
+  fun webAdBlocker_blocksAdsAndAllowsVideoAndMovieSites() {
+    assertTrue(com.example.flagship.WebAdBlocker.shouldBlock("https://doubleclick.net/ads/banner.js"))
+    assertTrue(com.example.flagship.WebAdBlocker.shouldBlock("https://popads.net/pop.js"))
+    assertTrue(com.example.flagship.WebAdBlocker.shouldBlock("https://www.google-analytics.com/analytics.js"))
+    assertTrue(com.example.flagship.WebAdBlocker.shouldBlock("https://www.facebook.net/tr?id=123"))
+
+    assertTrue(!com.example.flagship.WebAdBlocker.shouldBlock("https://hdplay4u.net/watch/tt40919730"))
+    assertTrue(!com.example.flagship.WebAdBlocker.shouldBlock("https://hdhub4u.tv/movie/123"))
+    assertTrue(!com.example.flagship.WebAdBlocker.shouldBlock("https://cdn.example.com/hls/master.m3u8"))
+    assertTrue(!com.example.flagship.WebAdBlocker.shouldBlock("https://cdn.example.com/hls/seg_001.ts"))
+    assertTrue(!com.example.flagship.WebAdBlocker.shouldBlock("https://cdn.example.com/video.mp4"))
+  }
 }
