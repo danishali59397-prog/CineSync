@@ -1322,47 +1322,9 @@ fun PlayerRoomScreen(
         }
       }
 
-      // Portrait lower area: waiting strip + bottom-anchored chat (collapsed while keyboard open so movie keeps full big size)
+      // Portrait lower area: bottom-anchored chat (collapsed while keyboard open so movie keeps full big size)
       if (!isFullscreenOrPip) {
-
-        if (!session.isSolo && !roomPresence.isPartnerOnline && !isImeVisible) {
-          Surface(
-            color = if (roomPresence.status == RoomPresenceStatus.OFFLINE) {
-              CinemaCoral.copy(alpha = 0.14f)
-            } else {
-              WarnAmber.copy(alpha = 0.12f)
-            },
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = if (roomPresence.status == RoomPresenceStatus.OFFLINE) {
-                  "Partner offline (1/2) • Tap to re-share"
-                } else {
-                  "Waiting for partner (1/2) • Code: ${session.roomCode}"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = if (roomPresence.status == RoomPresenceStatus.OFFLINE) CinemaCoral else WarnAmber,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-              )
-              OutlinedButton(
-                onClick = onShareInvite,
-                modifier = Modifier.heightIn(min = 48.dp).testTag("share_waiting_invite_button"),
-              ) {
-                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Share Link")
-              }
-            }
-          }
-        }
+        // Duplicate tall "Waiting for partner" strip removed (status already shown in top header).
 
         if (!session.isSolo) {
           if (activePoll != null && !cinemaFocusMode) {

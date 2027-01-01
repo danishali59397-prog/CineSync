@@ -10,6 +10,7 @@ data class YouTubeVideoItem(
   val title: String,
   val channel: String = "",
   val duration: String = "",
+  val viewsAndAge: String = "",
   val thumbnailUrl: String = thumbnailFor(videoId),
   val sourceUrl: String = "https://www.youtube.com/watch?v=$videoId",
   val isDirectUrl: Boolean = false,
@@ -365,6 +366,8 @@ object YouTubeDiscoveryParser {
   private val CHANNEL_SHORT_BYLINE_REGEX = Regex(""""shortBylineText"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\])*)"""")
   private val LENGTH_SIMPLE_REGEX = Regex(""""lengthText"\s*:\s*\{[^{}]*?"simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
   private val LENGTH_RUNS_REGEX = Regex(""""lengthText"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\])*)"""")
+  private val VIEWS_SIMPLE_REGEX = Regex(""""shortViewCountText"\s*:\s*\{[^{}]*?"simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
+  private val PUBLISHED_SIMPLE_REGEX = Regex(""""publishedTimeText"\s*:\s*\{[^{}]*?"simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
 
   /**
    * Parses Google/YouTube Firefox autocomplete response:
@@ -499,12 +502,20 @@ object YouTubeDiscoveryParser {
         ?: ""
       val duration = unescapeJsonString(rawDuration).trim()
 
+      val rawViews = VIEWS_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1) ?: ""
+      val rawAge = PUBLISHED_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1) ?: ""
+      val viewsAndAge = listOf(
+        unescapeJsonString(rawViews).trim(),
+        unescapeJsonString(rawAge).trim(),
+      ).filter { it.isNotEmpty() }.joinToString(" • ")
+
       results.add(
         YouTubeVideoItem(
           videoId = videoId,
           title = title,
           channel = channel,
           duration = duration,
+          viewsAndAge = viewsAndAge,
         ),
       )
     }

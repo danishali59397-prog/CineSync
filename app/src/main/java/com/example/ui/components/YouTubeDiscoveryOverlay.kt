@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -744,10 +745,16 @@ private fun DiscoveryPanelContent(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 6.dp),
           ) {
-            items(videoItems, key = { it.videoId.ifBlank { it.sourceUrl } }) { item ->
+            itemsIndexed(
+              items = videoItems,
+              key = { index, item -> "vid_${item.videoId.ifBlank { item.sourceUrl.hashCode().toString() }}_$index" },
+            ) { _, item ->
+              val meta = listOf(item.channel, item.viewsAndAge)
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
               CompactVideoRow(
                 title = item.title,
-                channel = item.channel,
+                channel = meta,
                 duration = item.duration,
                 thumbnailUrl = item.thumbnailUrl,
                 isNowPlaying = item.videoId.isNotBlank() && item.videoId == currentVideoId,
