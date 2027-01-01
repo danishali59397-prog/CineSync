@@ -751,10 +751,12 @@ fun PlayerRoomScreen(
             }
 
             // Single unified gesture layer (tap, double-tap, brightness/volume drag, pinch zoom in landscape)
-            Box(
-              modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(isLocked, canControlPlayback, pointerModeEnabled, containerSize) {
+            // Disabled in WEB_PAGE mode so all touches pass directly into the movie site's own player controls.
+            if (session.watchMode != WatchMode.WEB_PAGE) {
+              Box(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .pointerInput(isLocked, canControlPlayback, pointerModeEnabled, containerSize) {
                   detectTapGestures(
                     onTap = { offset ->
                       lastInteractionMs = System.currentTimeMillis()
@@ -842,9 +844,11 @@ fun PlayerRoomScreen(
                 ),
             )
 
-            // Scrim: strictly transparent when HUD hidden, max 0.30f alpha when visible (smooth 180ms fade)
+            } // end if (session.watchMode != WatchMode.WEB_PAGE)
+
+            // Scrim: strictly transparent when HUD hidden or in WEB_PAGE mode
             val scrimColor by animateColorAsState(
-              targetValue = if (hudVisible && !isLocked && session.mediaRef.isNotBlank()) {
+              targetValue = if (hudVisible && !isLocked && session.mediaRef.isNotBlank() && session.watchMode != WatchMode.WEB_PAGE) {
                 ComposeColor.Black.copy(alpha = 0.28f)
               } else {
                 ComposeColor.Transparent
@@ -852,11 +856,13 @@ fun PlayerRoomScreen(
               animationSpec = tween(durationMillis = 180),
               label = "hudScrimFade",
             )
-            Box(
-              modifier = Modifier
-                .fillMaxSize()
-                .background(scrimColor),
-            )
+            if (session.watchMode != WatchMode.WEB_PAGE) {
+              Box(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .background(scrimColor),
+              )
+            }
 
             if (isBuffering && session.mediaRef.isNotBlank()) {
               CircularProgressIndicator(
@@ -1025,8 +1031,29 @@ fun PlayerRoomScreen(
               }
             }
 
+            // In WEB_PAGE mode, show ONLY a tiny non-blocking corner Full/Exit pill
+            if (session.watchMode == WatchMode.WEB_PAGE && !inPipMode) {
+              Surface(
+                onClick = onToggleFullscreen,
+                color = ComposeColor.Black.copy(alpha = 0.62f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.7.dp, ComposeColor.White.copy(alpha = 0.22f)),
+                modifier = Modifier
+                  .align(Alignment.TopEnd)
+                  .padding(8.dp),
+              ) {
+                Text(
+                  text = if (isLandscape) "⤡ Exit" else "⛶ Full",
+                  color = ComposeColor.White,
+                  fontSize = 11.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                )
+              }
+            }
+
             // Portrait-only tap-to-show overlay HUD (center transport + bottom gradient scrim seekbar/zoom/Full)
-            if (!isLandscape) {
+            if (!isLandscape && session.watchMode != WatchMode.WEB_PAGE) {
               androidx.compose.animation.AnimatedVisibility(
                 visible = hudVisible && !isLocked && session.mediaRef.isNotBlank(),
                 enter = fadeIn(tween(180)),

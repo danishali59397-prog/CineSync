@@ -78,6 +78,9 @@ fun MainWebPagePlayer(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
           )
+          isClickable = true
+          isFocusable = true
+          isFocusableInTouchMode = true
           setBackgroundColor(android.graphics.Color.BLACK)
           settings.apply {
             javaScriptEnabled = true
@@ -116,16 +119,33 @@ fun MainWebPagePlayer(
 
             override fun onPageFinished(view: WebView?, finishedUrl: String?) {
               super.onPageFinished(view, finishedUrl)
-              // Smoothly scroll the primary <video> element into view inside the main player box
-              val scrollJs = """
+              // Non-destructive cleanup: hide top website chrome/search bar and frame the movie player
+              val frameJs = """
                 (function(){
-                  var v = document.querySelector('video, iframe');
-                  if (v && v.scrollIntoView) {
-                    v.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                  }
+                  try {
+                    if (!document.getElementById('cs-web-clean-css')) {
+                      var style = document.createElement('style');
+                      style.id = 'cs-web-clean-css';
+                      style.textContent = 'header, nav, .navbar, .site-header { display: none !important; } body { margin: 0 !important; padding: 0 !important; background: #000 !important; }';
+                      document.head && document.head.appendChild(style);
+                    }
+                    var target = document.querySelector('video, iframe[src*="player"], iframe[src*="embed"]');
+                    if (!target) {
+                      var iframes = document.querySelectorAll('iframe');
+                      var bestArea = 0;
+                      for (var i = 0; i < iframes.length; i++) {
+                        var r = iframes[i].getBoundingClientRect();
+                        var area = r.width * r.height;
+                        if (area > bestArea) { bestArea = area; target = iframes[i]; }
+                      }
+                    }
+                    if (target && target.scrollIntoView) {
+                      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                  } catch (e) {}
                 })();
               """.trimIndent()
-              runCatching { view?.evaluateJavascript(scrollJs, null) }
+              runCatching { view?.evaluateJavascript(frameJs, null) }
             }
           }
 
