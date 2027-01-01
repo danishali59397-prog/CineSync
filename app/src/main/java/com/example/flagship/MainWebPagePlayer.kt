@@ -158,25 +158,53 @@ fun MainWebPagePlayer(
               // and preserve pointer-events on all internal controls (Resume, Play, HIN, CC).
               val isolateJs = """
                 (function(){
+                  function isChallengePage(){
+                    try {
+                      var t = (document.title || '').toLowerCase();
+                      var b = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+                      var combined = t + ' ' + b;
+                      if (combined.indexOf('performing security verification') !== -1 ||
+                          combined.indexOf('just a moment') !== -1 ||
+                          combined.indexOf('checking your browser') !== -1 ||
+                          combined.indexOf('cf-turnstile') !== -1 ||
+                          combined.indexOf('verify you are human') !== -1) {
+                        return true;
+                      }
+                      if (document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, #challenge-form, #cf-wrapper')) {
+                        return true;
+                      }
+                      return false;
+                    } catch (e) { return false; }
+                  }
+                  function removeLockCss(){
+                    var old = document.getElementById('cs-lock-scroll-css');
+                    if (old && old.parentNode) old.parentNode.removeChild(old);
+                  }
                   function isolate(){
                     try {
-                      if (!document.getElementById('cs-lock-scroll-css')) {
-                        var st = document.createElement('style');
-                        st.id = 'cs-lock-scroll-css';
-                        st.textContent = 'html, body { overflow: hidden !important; height: 100vh !important; width: 100vw !important; margin: 0 !important; padding: 0 !important; background: #000 !important; } header, nav, .navbar, .site-header { display: none !important; }';
-                        (document.head || document.documentElement).appendChild(st);
+                      if (isChallengePage()) {
+                        removeLockCss();
+                        return false;
                       }
                       var el = document.querySelector('video, iframe[src*="player"], iframe[src*="embed"]');
                       if (!el) {
                         var iframes = document.querySelectorAll('iframe');
                         var bestArea = 0;
                         for (var i = 0; i < iframes.length; i++) {
+                          var src = (iframes[i].getAttribute('src') || '').toLowerCase();
+                          if (src.indexOf('challenges.cloudflare.com') !== -1 || src.indexOf('turnstile') !== -1) continue;
                           var r = iframes[i].getBoundingClientRect();
                           var a = r.width * r.height;
                           if (a > bestArea) { bestArea = a; el = iframes[i]; }
                         }
                       }
                       if (!el) return false;
+                      if (!document.getElementById('cs-lock-scroll-css')) {
+                        var st = document.createElement('style');
+                        st.id = 'cs-lock-scroll-css';
+                        st.textContent = 'html, body { overflow: hidden !important; height: 100vh !important; width: 100vw !important; margin: 0 !important; padding: 0 !important; background: #000 !important; } header, nav, .navbar, .site-header { display: none !important; }';
+                        (document.head || document.documentElement).appendChild(st);
+                      }
                       var container = el;
                       var p = el.parentElement;
                       while (p && p !== document.body && p !== document.documentElement) {
@@ -214,7 +242,7 @@ fun MainWebPagePlayer(
                       if (isolate()) obs.disconnect();
                     });
                     obs.observe(document.documentElement, { childList: true, subtree: true });
-                    setTimeout(function(){ try { obs.disconnect(); } catch(e){} }, 12000);
+                    setTimeout(function(){ try { obs.disconnect(); } catch(e){} }, 30000);
                   }
                 })();
               """.trimIndent()
