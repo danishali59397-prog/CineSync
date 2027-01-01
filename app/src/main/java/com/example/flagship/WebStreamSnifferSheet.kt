@@ -216,12 +216,13 @@ fun WebStreamSnifferSheet(
       .fillMaxSize()
       .background(BrowserBg),
   ) {
-    // Compact Chrome-style Browser Toolbar
+    // Compact Chrome-style Browser Toolbar (40.dp height)
     Row(
       modifier = Modifier
         .fillMaxWidth()
+        .height(40.dp)
         .background(ToolbarBg)
-        .padding(horizontal = 4.dp, vertical = 4.dp),
+        .padding(horizontal = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       IconButton(
@@ -277,7 +278,7 @@ fun WebStreamSnifferSheet(
       Row(
         modifier = Modifier
           .weight(1f)
-          .height(34.dp)
+          .height(32.dp)
           .clip(RoundedCornerShape(9.dp))
           .background(AddressBg)
           .border(0.7.dp, Color(0x406366F1), RoundedCornerShape(9.dp))

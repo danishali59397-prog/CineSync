@@ -5,8 +5,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -41,6 +43,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Link
@@ -69,11 +72,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -240,16 +246,34 @@ private fun DiscoveryPanelContent(
 ) {
   val scope = rememberCoroutineScope()
   val keyboardController = LocalSoftwareKeyboardController.current
+  val focusManager = LocalFocusManager.current
+  val searchFocusRequester = remember { FocusRequester() }
 
   // Strictly local search input state (isolated from playback UiState -> zero cursor jump)
   var queryField by rememberSaveable(stateSaver = TextFieldValue.Saver) {
     mutableStateOf(TextFieldValue(""))
   }
   var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = For You, 1 = Up Next
+  var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
   var activeSearchQuery by rememberSaveable { mutableStateOf("") }
 
   var autocompleteSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
   var showSuggestions by remember { mutableStateOf(false) }
+
+  BackHandler(enabled = isSearchExpanded) {
+    showSuggestions = false
+    focusManager.clearFocus()
+    keyboardController?.hide()
+    isSearchExpanded = false
+  }
+
+  LaunchedEffect(isSearchExpanded) {
+    if (isSearchExpanded) {
+      delay(60L)
+      runCatching { searchFocusRequester.requestFocus() }
+      keyboardController?.show()
+    }
+  }
 
   var videoItems by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
   var isLoading by remember { mutableStateOf(false) }
@@ -482,213 +506,272 @@ private fun DiscoveryPanelContent(
       )
       return@Column
     }
-    // Compact top bar: search input + close button
+    // Ultra-compact single header row (~44.dp): pill tabs on left + Search (36.dp) & Close (36.dp) on right
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+        .height(44.dp)
+        .padding(start = 8.dp, end = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Row(
         modifier = Modifier
           .weight(1f)
-          .height(38.dp)
-          .clip(RoundedCornerShape(10.dp))
-          .background(SubtleCard)
-          .border(0.8.dp, Color(0x3394A3B8), RoundedCornerShape(10.dp))
-          .padding(horizontal = 10.dp),
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
+      ) {
+        CompactTabChip(
+          label = if (activeSearchQuery.isNotBlank()) "Results" else "For You",
+          selected = activeTab == 0,
+          onClick = { activeTab = 0 },
+        )
+        CompactTabChip(
+          label = "Up Next (${queue.size})",
+          selected = activeTab == 1,
+          onClick = { activeTab = 1 },
+        )
+        CompactTabChip(
+          label = "Web",
+          selected = activeTab == 2,
+          onClick = { activeTab = 2 },
+        )
+      }
+      Spacer(Modifier.width(4.dp))
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+          .size(36.dp)
+          .clip(CircleShape)
+          .background(
+            when {
+              isSearchExpanded -> Color(0x406366F1)
+              activeSearchQuery.isNotBlank() -> Color(0x266366F1)
+              else -> Color.Transparent
+            },
+          )
+          .clickable {
+            if (isSearchExpanded) {
+              showSuggestions = false
+              focusManager.clearFocus()
+              keyboardController?.hide()
+              isSearchExpanded = false
+            } else {
+              isSearchExpanded = true
+            }
+          },
       ) {
         Icon(
           imageVector = Icons.Rounded.Search,
-          contentDescription = null,
-          tint = MutedText,
-          modifier = Modifier.size(16.dp),
+          contentDescription = "Toggle search bar",
+          tint = if (isSearchExpanded || activeSearchQuery.isNotBlank()) CinemaIndigo else Color.White,
+          modifier = Modifier.size(19.dp),
         )
-        Spacer(Modifier.width(6.dp))
-        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-          if (queryField.text.isEmpty()) {
-            Text(
-              text = "Search songs, movies, or paste link...",
-              color = MutedText,
-              fontSize = 12.sp,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-          BasicTextField(
-            value = queryField,
-            onValueChange = { next -> queryField = next },
-            singleLine = true,
-            textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-            cursorBrush = SolidColor(CinemaIndigo),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-              onSearch = {
-                keyboardController?.hide()
-                val link = DiscoverySmartLink.detect(queryField.text)
-                when (link) {
-                  is DetectedSmartLink.YouTubeLink -> onPlayVideo(
-                    YouTubeVideoItem(videoId = link.videoId, title = "YouTube (${link.videoId})"),
-                  )
-                  is DetectedSmartLink.DirectMediaLink -> onPlayDirectLink(link.url, link.label)
-                  is DetectedSmartLink.WebPageLink -> {
-                    pendingWebUrl = link.url
-                    activeTab = 2
-                  }
-                  null -> runSearch(queryField.text)
-                }
-              },
-            ),
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-        if (queryField.text.isNotEmpty()) {
-          Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = "Clear",
-            tint = MutedText,
-            modifier = Modifier
-              .size(16.dp)
-              .clickable {
-                queryField = TextFieldValue("")
-                activeSearchQuery = ""
-                autocompleteSuggestions = emptyList()
-                showSuggestions = false
-              },
-          )
-        }
       }
-      IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+          .size(36.dp)
+          .clip(CircleShape)
+          .clickable(onClick = onDismiss),
+      ) {
         Icon(
           imageVector = Icons.Rounded.Close,
           contentDescription = "Close Discovery",
           tint = Color.White,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(19.dp),
         )
       }
     }
 
-    // Smart Link 1-tap card
-    if (smartLink != null) {
-      SmartLinkBanner(
-        link = smartLink,
-        onPlayNow = {
-          when (smartLink) {
-            is DetectedSmartLink.YouTubeLink -> onPlayVideo(
-              YouTubeVideoItem(videoId = smartLink.videoId, title = "YouTube (${smartLink.videoId})"),
-            )
-            is DetectedSmartLink.DirectMediaLink -> onPlayDirectLink(smartLink.url, smartLink.label)
-            is DetectedSmartLink.WebPageLink -> onPlayDirectLink(smartLink.url, smartLink.host)
-          }
-        },
-        onQueue = {
-          when (smartLink) {
-            is DetectedSmartLink.WebPageLink -> {
-              pendingWebUrl = smartLink.url
-              activeTab = 2
-            }
-            is DetectedSmartLink.YouTubeLink -> onAddToQueue(
-              YouTubeVideoItem(
-                videoId = smartLink.videoId,
-                title = "YouTube (${smartLink.videoId})",
-              ),
-            )
-            is DetectedSmartLink.DirectMediaLink -> onAddToQueue(
-              YouTubeVideoItem(
-                videoId = "",
-                title = smartLink.label,
-                sourceUrl = smartLink.url,
-                isDirectUrl = true,
-              ),
+    // Collapsible Search Bar (hidden by default so content moves right up)
+    AnimatedVisibility(
+      visible = isSearchExpanded,
+      enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+      exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 6.dp, end = 8.dp, bottom = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(34.dp)
+              .clip(CircleShape)
+              .clickable {
+                showSuggestions = false
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                isSearchExpanded = false
+              },
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+              contentDescription = "Collapse search bar",
+              tint = Color.White,
+              modifier = Modifier.size(18.dp),
             )
           }
-        },
-      )
-    }
-
-    // Live YouTube Autocomplete Suggestions (max 5 compact 1-line rows)
-    if (showSuggestions && autocompleteSuggestions.isNotEmpty()) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 10.dp)
-          .clip(RoundedCornerShape(8.dp))
-          .background(Color(0xFF161E30))
-          .border(0.6.dp, Color(0x2E6366F1), RoundedCornerShape(8.dp)),
-      ) {
-        autocompleteSuggestions.take(5).forEachIndexed { idx, suggestion ->
+          Spacer(Modifier.width(4.dp))
           Row(
             modifier = Modifier
-              .fillMaxWidth()
-              .clickable {
-                queryField = TextFieldValue(suggestion)
-                keyboardController?.hide()
-                runSearch(suggestion)
-              }
-              .padding(horizontal = 10.dp, vertical = 7.dp),
+              .weight(1f)
+              .height(38.dp)
+              .clip(RoundedCornerShape(19.dp))
+              .background(SubtleCard)
+              .border(0.8.dp, Color(0x3394A3B8), RoundedCornerShape(19.dp))
+              .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Icon(
               imageVector = Icons.Rounded.Search,
               contentDescription = null,
               tint = MutedText,
-              modifier = Modifier.size(14.dp),
+              modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(8.dp))
-            Text(
-              text = suggestion,
-              color = Color(0xFFE2E8F0),
-              fontSize = 12.sp,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-          if (idx < autocompleteSuggestions.lastIndex) {
-            HorizontalDivider(color = RowDivider, thickness = 0.5.dp)
+            Spacer(Modifier.width(6.dp))
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+              if (queryField.text.isEmpty()) {
+                Text(
+                  text = "Search songs, movies, or paste link...",
+                  color = MutedText,
+                  fontSize = 12.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              BasicTextField(
+                value = queryField,
+                onValueChange = { next -> queryField = next },
+                singleLine = true,
+                textStyle = TextStyle(color = Color.White, fontSize = 12.5.sp),
+                cursorBrush = SolidColor(CinemaIndigo),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                  onSearch = {
+                    keyboardController?.hide()
+                    val link = DiscoverySmartLink.detect(queryField.text)
+                    when (link) {
+                      is DetectedSmartLink.YouTubeLink -> onPlayVideo(
+                        YouTubeVideoItem(videoId = link.videoId, title = "YouTube (${link.videoId})"),
+                      )
+                      is DetectedSmartLink.DirectMediaLink -> onPlayDirectLink(link.url, link.label)
+                      is DetectedSmartLink.WebPageLink -> {
+                        pendingWebUrl = link.url
+                        activeTab = 2
+                      }
+                      null -> runSearch(queryField.text)
+                    }
+                  },
+                ),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .focusRequester(searchFocusRequester),
+              )
+            }
+            if (queryField.text.isNotEmpty()) {
+              Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Clear",
+                tint = MutedText,
+                modifier = Modifier
+                  .size(16.dp)
+                  .clickable {
+                    queryField = TextFieldValue("")
+                    activeSearchQuery = ""
+                    autocompleteSuggestions = emptyList()
+                    showSuggestions = false
+                  },
+              )
+            }
           }
         }
-      }
-      Spacer(Modifier.height(4.dp))
-    }
 
-    // Compact two-tab bar: For You | Up Next (N) + rotating Refresh (↻)
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 10.dp, vertical = 2.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      CompactTabChip(
-        label = if (activeSearchQuery.isNotBlank()) "Results" else "For You",
-        selected = activeTab == 0,
-        onClick = { activeTab = 0 },
-      )
-      CompactTabChip(
-        label = "Up Next (${queue.size})",
-        selected = activeTab == 1,
-        onClick = { activeTab = 1 },
-      )
-      CompactTabChip(
-        label = "🌐 Web",
-        selected = activeTab == 2,
-        onClick = { activeTab = 2 },
-      )
-      Spacer(Modifier.weight(1f))
-      if (activeSearchQuery.isBlank() && activeTab == 0) {
-        IconButton(
-          onClick = { loadForYouBatch(resetList = true, advancePage = true) },
-          modifier = Modifier.size(28.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Refresh,
-            contentDescription = "Refresh For You",
-            tint = Color(0xFFA5B4FC),
-            modifier = Modifier
-              .size(18.dp)
-              .graphicsLayer { rotationZ = refreshRotation.value },
+        // Smart Link 1-tap card
+        if (smartLink != null) {
+          SmartLinkBanner(
+            link = smartLink,
+            onPlayNow = {
+              when (smartLink) {
+                is DetectedSmartLink.YouTubeLink -> onPlayVideo(
+                  YouTubeVideoItem(videoId = smartLink.videoId, title = "YouTube (${smartLink.videoId})"),
+                )
+                is DetectedSmartLink.DirectMediaLink -> onPlayDirectLink(smartLink.url, smartLink.label)
+                is DetectedSmartLink.WebPageLink -> onPlayDirectLink(smartLink.url, smartLink.host)
+              }
+            },
+            onQueue = {
+              when (smartLink) {
+                is DetectedSmartLink.WebPageLink -> {
+                  pendingWebUrl = smartLink.url
+                  activeTab = 2
+                }
+                is DetectedSmartLink.YouTubeLink -> onAddToQueue(
+                  YouTubeVideoItem(
+                    videoId = smartLink.videoId,
+                    title = "YouTube (${smartLink.videoId})",
+                  ),
+                )
+                is DetectedSmartLink.DirectMediaLink -> onAddToQueue(
+                  YouTubeVideoItem(
+                    videoId = "",
+                    title = smartLink.label,
+                    sourceUrl = smartLink.url,
+                    isDirectUrl = true,
+                  ),
+                )
+              }
+            },
           )
+        }
+
+        // Live YouTube Autocomplete Suggestions (max 5 compact 1-line rows)
+        if (showSuggestions && autocompleteSuggestions.isNotEmpty()) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 10.dp)
+              .clip(RoundedCornerShape(8.dp))
+              .background(Color(0xFF161E30))
+              .border(0.6.dp, Color(0x2E6366F1), RoundedCornerShape(8.dp)),
+          ) {
+            autocompleteSuggestions.take(5).forEachIndexed { idx, suggestion ->
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable {
+                    queryField = TextFieldValue(suggestion)
+                    keyboardController?.hide()
+                    runSearch(suggestion)
+                  }
+                  .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Search,
+                  contentDescription = null,
+                  tint = MutedText,
+                  modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                  text = suggestion,
+                  color = Color(0xFFE2E8F0),
+                  fontSize = 12.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              if (idx < autocompleteSuggestions.lastIndex) {
+                HorizontalDivider(color = RowDivider, thickness = 0.5.dp)
+              }
+            }
+          }
+          Spacer(Modifier.height(4.dp))
         }
       }
     }
@@ -888,18 +971,26 @@ private fun CompactTabChip(
   onClick: () -> Unit,
 ) {
   Surface(
-    shape = RoundedCornerShape(14.dp),
+    shape = RoundedCornerShape(15.dp),
     color = if (selected) Color(0x336366F1) else SubtleCard,
     border = BorderStroke(0.7.dp, if (selected) CinemaIndigo else Color(0x2294A3B8)),
-    modifier = Modifier.clickable(onClick = onClick),
+    modifier = Modifier
+      .height(30.dp)
+      .clickable(onClick = onClick),
   ) {
-    Text(
-      text = label,
-      color = if (selected) Color.White else MutedText,
-      fontSize = 11.5.sp,
-      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-      modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-    )
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier.padding(horizontal = 10.dp),
+    ) {
+      Text(
+        text = label,
+        color = if (selected) Color.White else MutedText,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
   }
 }
 
