@@ -1808,7 +1808,8 @@ fun PlayerRoomScreen(
     }
 
     // LAYER 3: Landscape-only overlays and single clean CineSync HUD
-    if (isLandscape && !inPipMode) {
+    // Omitted in WEB_PAGE mode so the movie player fills Fullscreen edge-to-edge with zero touch stealing.
+    if (isLandscape && !inPipMode && session.watchMode != WatchMode.WEB_PAGE) {
       if (pointerModeEnabled && !isLocked) {
         Surface(
           color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),

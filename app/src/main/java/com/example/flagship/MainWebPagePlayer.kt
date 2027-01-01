@@ -2,10 +2,12 @@ package com.example.flagship
 
 import android.annotation.SuppressLint
 import android.os.Message
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -28,9 +30,11 @@ private val BLOCKED_MAIN_AD_HOSTS = listOf("doubleclick.net", "popads.", "popcas
 
 /**
  * Main-screen WebView player for `WatchMode.WEB_PAGE` (e.g. https://hdplay4u.net/watch/...).
- * - Uses Mobile Chrome User-Agent without "; wv".
- * - Allows direct touch pass-through so users can tap Play / Resume / HIN audio inside the player.
- * - Smoothly scrolls the primary <video> element into view after page load.
+ * - Uses hardware acceleration (`LAYER_TYPE_HARDWARE`), `onResume()`, `resumeTimers()`,
+ *   and native Chromium media streaming (`shouldInterceptRequest` returns `null`).
+ * - Isolates the movie player container to fill `100vw x 100vh`, locks page scrolling,
+ *   and preserves `pointer-events: auto` on all internal buttons (Resume, From start, Play, HIN, CC).
+ * - Supports `WebChromeClient.onShowCustomView` / `onHideCustomView`.
  * - Tracks [loadedUrl] so recompositions never reload the page.
  */
 @SuppressLint("SetJavaScriptEnabled")
@@ -41,9 +45,13 @@ fun MainWebPagePlayer(
 ) {
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var loadedUrl by remember { mutableStateOf<String?>(null) }
+  var customView by remember { mutableStateOf<View?>(null) }
+  var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
   LaunchedEffect(url, webViewRef) {
     val wv = webViewRef ?: return@LaunchedEffect
+    wv.onResume()
+    wv.resumeTimers()
     if (url.isNotBlank() && loadedUrl != url) {
       loadedUrl = url
       wv.loadUrl(url)
@@ -52,6 +60,9 @@ fun MainWebPagePlayer(
 
   DisposableEffect(Unit) {
     onDispose {
+      runCatching { customViewCallback?.onCustomViewHidden() }
+      customView = null
+      customViewCallback = null
       webViewRef?.apply {
         runCatching {
           stopLoading()
@@ -78,6 +89,7 @@ fun MainWebPagePlayer(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
           )
+          setLayerType(View.LAYER_TYPE_HARDWARE, null)
           isClickable = true
           isFocusable = true
           isFocusableInTouchMode = true
@@ -85,6 +97,9 @@ fun MainWebPagePlayer(
           settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
             loadWithOverviewMode = true
             useWideViewPort = true
             mediaPlaybackRequiresUserGesture = false
@@ -103,9 +118,29 @@ fun MainWebPagePlayer(
               isUserGesture: Boolean,
               resultMsg: Message?,
             ): Boolean = false
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+              if (customView != null) {
+                callback?.onCustomViewHidden()
+                return
+              }
+              customView = view
+              customViewCallback = callback
+            }
+
+            override fun onHideCustomView() {
+              customViewCallback?.onCustomViewHidden()
+              customView = null
+              customViewCallback = null
+            }
           }
 
           webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+              view: WebView?,
+              request: WebResourceRequest?,
+            ): WebResourceResponse? = null // Native Chromium streaming at full speed
+
             override fun shouldOverrideUrlLoading(
               view: WebView?,
               request: WebResourceRequest?,
@@ -119,36 +154,76 @@ fun MainWebPagePlayer(
 
             override fun onPageFinished(view: WebView?, finishedUrl: String?) {
               super.onPageFinished(view, finishedUrl)
-              // Non-destructive cleanup: hide top website chrome/search bar and frame the movie player
-              val frameJs = """
+              // Isolate ONLY the movie player container to 100vw x 100vh, lock scrolling,
+              // and preserve pointer-events on all internal controls (Resume, Play, HIN, CC).
+              val isolateJs = """
                 (function(){
-                  try {
-                    if (!document.getElementById('cs-web-clean-css')) {
-                      var style = document.createElement('style');
-                      style.id = 'cs-web-clean-css';
-                      style.textContent = 'header, nav, .navbar, .site-header { display: none !important; } body { margin: 0 !important; padding: 0 !important; background: #000 !important; }';
-                      document.head && document.head.appendChild(style);
-                    }
-                    var target = document.querySelector('video, iframe[src*="player"], iframe[src*="embed"]');
-                    if (!target) {
-                      var iframes = document.querySelectorAll('iframe');
-                      var bestArea = 0;
-                      for (var i = 0; i < iframes.length; i++) {
-                        var r = iframes[i].getBoundingClientRect();
-                        var area = r.width * r.height;
-                        if (area > bestArea) { bestArea = area; target = iframes[i]; }
+                  function isolate(){
+                    try {
+                      if (!document.getElementById('cs-lock-scroll-css')) {
+                        var st = document.createElement('style');
+                        st.id = 'cs-lock-scroll-css';
+                        st.textContent = 'html, body { overflow: hidden !important; height: 100vh !important; width: 100vw !important; margin: 0 !important; padding: 0 !important; background: #000 !important; } header, nav, .navbar, .site-header { display: none !important; }';
+                        (document.head || document.documentElement).appendChild(st);
                       }
-                    }
-                    if (target && target.scrollIntoView) {
-                      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }
-                  } catch (e) {}
+                      var el = document.querySelector('video, iframe[src*="player"], iframe[src*="embed"]');
+                      if (!el) {
+                        var iframes = document.querySelectorAll('iframe');
+                        var bestArea = 0;
+                        for (var i = 0; i < iframes.length; i++) {
+                          var r = iframes[i].getBoundingClientRect();
+                          var a = r.width * r.height;
+                          if (a > bestArea) { bestArea = a; el = iframes[i]; }
+                        }
+                      }
+                      if (!el) return false;
+                      var container = el;
+                      var p = el.parentElement;
+                      while (p && p !== document.body && p !== document.documentElement) {
+                        if (p.querySelector && p.querySelector('h1')) break;
+                        var pr = p.getBoundingClientRect ? p.getBoundingClientRect() : null;
+                        if (pr && pr.height > 0 && pr.height <= window.innerHeight * 0.95) {
+                          container = p;
+                        }
+                        p = p.parentElement;
+                      }
+                      container.style.setProperty('position', 'fixed', 'important');
+                      container.style.setProperty('top', '0', 'important');
+                      container.style.setProperty('left', '0', 'important');
+                      container.style.setProperty('right', '0', 'important');
+                      container.style.setProperty('bottom', '0', 'important');
+                      container.style.setProperty('width', '100vw', 'important');
+                      container.style.setProperty('height', '100vh', 'important');
+                      container.style.setProperty('max-width', '100vw', 'important');
+                      container.style.setProperty('max-height', '100vh', 'important');
+                      container.style.setProperty('margin', '0', 'important');
+                      container.style.setProperty('padding', '0', 'important');
+                      container.style.setProperty('z-index', '2147483647', 'important');
+                      container.style.setProperty('background', '#000', 'important');
+                      container.style.setProperty('pointer-events', 'auto', 'important');
+                      if (el.tagName === 'VIDEO') {
+                        el.style.setProperty('width', '100%', 'important');
+                        el.style.setProperty('height', '100%', 'important');
+                        el.style.setProperty('object-fit', 'contain', 'important');
+                      }
+                      return true;
+                    } catch (e) { return false; }
+                  }
+                  if (!isolate() && window.MutationObserver) {
+                    var obs = new MutationObserver(function(){
+                      if (isolate()) obs.disconnect();
+                    });
+                    obs.observe(document.documentElement, { childList: true, subtree: true });
+                    setTimeout(function(){ try { obs.disconnect(); } catch(e){} }, 12000);
+                  }
                 })();
               """.trimIndent()
-              runCatching { view?.evaluateJavascript(frameJs, null) }
+              runCatching { view?.evaluateJavascript(isolateJs, null) }
             }
           }
 
+          onResume()
+          resumeTimers()
           webViewRef = this
           if (url.isNotBlank()) {
             loadedUrl = url
@@ -158,5 +233,18 @@ fun MainWebPagePlayer(
       },
       modifier = Modifier.fillMaxSize(),
     )
+
+    // Render fullscreen custom view if user taps the site player's own fullscreen button
+    customView?.let { cv ->
+      AndroidView(
+        factory = {
+          (cv.parent as? ViewGroup)?.removeView(cv)
+          cv
+        },
+        modifier = Modifier
+          .fillMaxSize()
+          .background(Color.Black),
+      )
+    }
   }
 }
