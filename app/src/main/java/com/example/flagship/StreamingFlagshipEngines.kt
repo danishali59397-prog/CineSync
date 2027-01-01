@@ -306,3 +306,41 @@ object AudioDuckingController {
   fun exoVolumeFor(voiceNotePlaying: Boolean): Float =
     if (voiceNotePlaying) DUCKED_EXO_VOLUME else NORMAL_EXO_VOLUME
 }
+
+/**
+ * Pure-JVM router ensuring HTML movie watch pages (like https://hdplay4u.net/watch/...)
+ * are never sent to ExoPlayer, disguised HLS streams get application/x-mpegURL MIME type,
+ * and ExoPlayer container-parse errors fall back cleanly to WEB_PAGE mode.
+ */
+object PlaybackSourceRouter {
+  const val SOURCE_WEB_PAGE = "WEB_PAGE"
+  const val SOURCE_DIRECT_STREAM = "DIRECT_STREAM"
+  const val MIME_HLS = "application/x-mpegURL"
+
+  const val ERROR_CODE_PARSING_CONTAINER_MALFORMED = 3001
+  const val ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED = 3003
+  const val ERROR_CODE_IO_BAD_HTTP_STATUS = 2004
+
+  fun isHtmlWatchUrl(rawUrl: String): Boolean {
+    val clean = rawUrl.trim()
+    if (clean.isEmpty()) return false
+    val lower = clean.lowercase()
+    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+    return StreamSnifferFilter.inspect(clean) == null
+  }
+
+  fun resolveSourceType(rawUrl: String): String =
+    if (isHtmlWatchUrl(rawUrl)) SOURCE_WEB_PAGE else SOURCE_DIRECT_STREAM
+
+  fun classifyMimeType(rawUrl: String): String? {
+    val hit = StreamSnifferFilter.inspect(rawUrl) ?: return null
+    return if (hit.isHls) MIME_HLS else null
+  }
+
+  fun shouldFallbackToWebPage(errorCode: Int, fallbackWebPageUrl: String): Boolean {
+    if (fallbackWebPageUrl.isBlank()) return false
+    return errorCode == ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+      errorCode == ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+      errorCode == ERROR_CODE_IO_BAD_HTTP_STATUS
+  }
+}

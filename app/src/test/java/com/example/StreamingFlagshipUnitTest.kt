@@ -106,4 +106,29 @@ class StreamingFlagshipUnitTest {
     assertEquals(0.25f, AudioDuckingController.exoVolumeFor(voiceNotePlaying = true), 0.001f)
     assertEquals(1.0f, AudioDuckingController.exoVolumeFor(voiceNotePlaying = false), 0.001f)
   }
+
+  @Test
+  fun playbackSourceRouter_routesHtmlToWebPageAndHandlesFallback() {
+    val htmlUrl = "https://hdplay4u.net/watch/tt40919730"
+    assertTrue(com.example.flagship.PlaybackSourceRouter.isHtmlWatchUrl(htmlUrl))
+    assertEquals("WEB_PAGE", com.example.flagship.PlaybackSourceRouter.resolveSourceType(htmlUrl))
+    assertNull(com.example.flagship.PlaybackSourceRouter.classifyMimeType(htmlUrl))
+
+    val hlsUrl = "https://cdn.example.com/hls/720p/master.m3u8"
+    assertEquals("DIRECT_STREAM", com.example.flagship.PlaybackSourceRouter.resolveSourceType(hlsUrl))
+    assertEquals("application/x-mpegURL", com.example.flagship.PlaybackSourceRouter.classifyMimeType(hlsUrl))
+
+    assertTrue(
+      com.example.flagship.PlaybackSourceRouter.shouldFallbackToWebPage(
+        errorCode = com.example.flagship.PlaybackSourceRouter.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        fallbackWebPageUrl = htmlUrl,
+      ),
+    )
+    assertTrue(
+      !com.example.flagship.PlaybackSourceRouter.shouldFallbackToWebPage(
+        errorCode = com.example.flagship.PlaybackSourceRouter.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        fallbackWebPageUrl = "",
+      ),
+    )
+  }
 }

@@ -218,6 +218,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _sharedQueue = MutableStateFlow<List<SharedQueueItem>>(emptyList())
   val sharedQueue: StateFlow<List<SharedQueueItem>> = _sharedQueue.asStateFlow()
   private val changeVideoDedupGuard = ChangeVideoDedupGuard()
+  private var fallbackWebPageUrl: String = ""
   private val _activeStreamQuality = MutableStateFlow(StreamQualityPreset.SMOOTH_480P)
   val activeStreamQuality: StateFlow<StreamQualityPreset> = _activeStreamQuality.asStateFlow()
   private val _showDurationMismatchSlider = MutableStateFlow(false)
@@ -2437,6 +2438,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
       override fun onPlayerError(error: PlaybackException) {
         Log.e(TAG, "ExoPlayer error: ${error.message}")
+        if (com.example.flagship.PlaybackSourceRouter.shouldFallbackToWebPage(error.errorCode, fallbackWebPageUrl)) {
+          releaseExoPlayer()
+          showTransientStatusPill("Switched to Web Player mode")
+          return
+        }
         showTransientStatusPill("Playback error: ${error.errorCodeName}")
       }
     })
