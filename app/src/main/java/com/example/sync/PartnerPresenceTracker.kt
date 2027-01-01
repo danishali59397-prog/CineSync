@@ -143,7 +143,7 @@ class PartnerPresenceTracker(
   }
 
   companion object {
-    const val HEARTBEAT_INTERVAL_MS = 5_000L
+    const val HEARTBEAT_INTERVAL_MS = 2_000L
     const val PARTNER_TIMEOUT_MS = 22_000L
     const val PRESENCE_DEBOUNCE_MS = 6_000L
     const val REMOTE_SYNC_SUPPRESS_MS = 1_800L

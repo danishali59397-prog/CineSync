@@ -145,4 +145,33 @@ class StreamingFlagshipUnitTest {
     assertTrue(!com.example.flagship.WebAdBlocker.shouldBlock("https://cdn.example.com/hls/seg_001.ts"))
     assertTrue(!com.example.flagship.WebAdBlocker.shouldBlock("https://cdn.example.com/video.mp4"))
   }
+
+  @Test
+  fun roomSyncMathAndGuards_workDeterministically() {
+    val playing = com.example.flagship.RoomSyncState(
+      videoUrl = "https://youtu.be/dQw4w9WgXcQ",
+      videoType = "YOUTUBE",
+      isPlaying = true,
+      anchorTimeMs = 10_000L,
+      updatedAtMs = 1_000L,
+      updatedBy = "host",
+    )
+    assertEquals(13_500L, com.example.flagship.RoomSyncMath.computeExpectedTimeMs(playing, nowMs = 4_000L, clockOffsetMs = 500L))
+
+    val paused = playing.copy(isPlaying = false)
+    assertEquals(10_000L, com.example.flagship.RoomSyncMath.computeExpectedTimeMs(paused, nowMs = 9_000L))
+
+    assertTrue(!com.example.flagship.RoomSyncMath.shouldCorrectDrift(10_800L, 10_000L))
+    assertTrue(com.example.flagship.RoomSyncMath.shouldCorrectDrift(11_200L, 10_000L))
+
+    val lock = com.example.flagship.RemoteSyncLock(debounceMs = 400L)
+    lock.engage(nowMs = 1_000L)
+    assertTrue(lock.isLocked(nowMs = 1_300L))
+    assertTrue(!lock.isLocked(nowMs = 1_450L))
+
+    val retry = com.example.flagship.RoomStateRetryController(intervalMs = 2_000L, maxRetries = 5)
+    repeat(5) { assertTrue(retry.shouldRetry(hasVideoPayload = false)) }
+    assertTrue(!retry.shouldRetry(hasVideoPayload = false))
+    assertTrue(!retry.shouldRetry(hasVideoPayload = true))
+  }
 }

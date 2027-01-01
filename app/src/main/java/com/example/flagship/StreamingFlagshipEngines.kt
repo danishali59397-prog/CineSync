@@ -376,3 +376,82 @@ object WebAdBlocker {
     return BLOCKED_PATTERNS.any { lower.contains(it) }
   }
 }
+
+/**
+ * Single Source of Truth room playback state for frame-accurate Watch-Together sync.
+ */
+data class RoomSyncState(
+  val videoUrl: String,
+  val videoType: String, // "YOUTUBE", "DIRECT_STREAM", "WEB_PAGE"
+  val isPlaying: Boolean,
+  val anchorTimeMs: Long,
+  val updatedAtMs: Long,
+  val updatedBy: String,
+)
+
+object RoomSyncMath {
+  const val DRIFT_THRESHOLD_MS = 1_000L
+  const val HEARTBEAT_INTERVAL_MS = 2_000L
+
+  /**
+   * Latency compensation formula:
+   * expectedTime = isPlaying ? anchorTime + (nowMs + clockOffsetMs - updatedAt) : anchorTime
+   */
+  fun computeExpectedTimeMs(
+    state: RoomSyncState,
+    nowMs: Long,
+    clockOffsetMs: Long = 0L,
+  ): Long {
+    if (!state.isPlaying) return state.anchorTimeMs.coerceAtLeast(0L)
+    val adjustedNow = nowMs + clockOffsetMs
+    val elapsedMs = (adjustedNow - state.updatedAtMs).coerceAtLeast(0L)
+    return (state.anchorTimeMs + elapsedMs).coerceAtLeast(0L)
+  }
+
+  fun shouldCorrectDrift(
+    localPosMs: Long,
+    expectedPosMs: Long,
+    thresholdMs: Long = DRIFT_THRESHOLD_MS,
+  ): Boolean = kotlin.math.abs(localPosMs - expectedPosMs) > thresholdMs
+}
+
+/**
+ * Anti-echo loop guard (`isApplyingRemoteSync`) with 400ms debounce so peers never
+ * trigger infinite Play/Pause/Seek ping-pong loops.
+ */
+class RemoteSyncLock(private val debounceMs: Long = 400L) {
+  @Volatile private var lockUntilMs: Long = 0L
+
+  fun engage(nowMs: Long) {
+    lockUntilMs = nowMs + debounceMs
+  }
+
+  fun isLocked(nowMs: Long): Boolean = nowMs < lockUntilMs
+
+  fun release() {
+    lockUntilMs = 0L
+  }
+}
+
+/**
+ * Guest auto-retry controller for REQUEST_ROOM_STATE (every 2s, up to 5 times)
+ * so "Connected (2/2) — Loading host video..." never gets stuck.
+ */
+class RoomStateRetryController(
+  val intervalMs: Long = 2_000L,
+  val maxRetries: Int = 5,
+) {
+  private var attempts: Int = 0
+
+  fun shouldRetry(hasVideoPayload: Boolean): Boolean {
+    if (hasVideoPayload || attempts >= maxRetries) return false
+    attempts++
+    return true
+  }
+
+  fun reset() {
+    attempts = 0
+  }
+
+  fun attemptCount(): Int = attempts
+}

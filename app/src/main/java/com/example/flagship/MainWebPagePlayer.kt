@@ -349,6 +349,24 @@ fun MainWebPagePlayer(
       )
     }
 
+    // Honest non-blocking status pill for cross-origin third-party embeds
+    Surface(
+      color = Color.Black.copy(alpha = 0.60f),
+      shape = RoundedCornerShape(12.dp),
+      border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .padding(bottom = 8.dp, start = 12.dp, end = 12.dp),
+    ) {
+      Text(
+        text = "Embed Mode (Manual Sync) • Paste .m3u8/.mp4 for Auto-Sync",
+        color = Color(0xFFE2E8F0),
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+      )
+    }
+
     // Render fullscreen custom view if user taps the site player's own fullscreen button
     customView?.let { cv ->
       AndroidView(
