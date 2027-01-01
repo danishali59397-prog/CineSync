@@ -16,7 +16,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -654,6 +656,48 @@ private fun DiscoveryPanelContent(
       }
     }
 
+    // Visible Category Filter Chips Row directly below tabs
+    if (activeTab == 0) {
+      val categories = remember { listOf("All", "Movies", "Songs", "Cartoons", "Comedy", "Lofi", "Trending") }
+      var selectedCategory by rememberSaveable { mutableStateOf("All") }
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        categories.forEach { cat ->
+          val isSelected = selectedCategory == cat
+          CompactTabChip(
+            label = cat,
+            selected = isSelected,
+            onClick = {
+              selectedCategory = cat
+              scope.launch { listState.animateScrollToItem(0) }
+              if (cat == "All") {
+                activeSearchQuery = ""
+                loadForYouBatch(resetList = true, advancePage = true)
+              } else {
+                runSearch(
+                  when (cat) {
+                    "Movies" -> "full hindi bollywood movie"
+                    "Songs" -> "latest hit songs video"
+                    "Cartoons" -> "classic cartoons full episodes"
+                    "Comedy" -> "best comedy scenes clips"
+                    "Lofi" -> "lofi chill beats music"
+                    "Trending" -> "trending music movies"
+                    else -> cat
+                  },
+                )
+              }
+            },
+          )
+        }
+      }
+    }
+
     HorizontalDivider(color = RowDivider, thickness = 0.6.dp, modifier = Modifier.padding(top = 4.dp))
 
     // Content area
@@ -706,6 +750,7 @@ private fun DiscoveryPanelContent(
                 channel = item.channel,
                 duration = item.duration,
                 thumbnailUrl = item.thumbnailUrl,
+                isNowPlaying = item.videoId.isNotBlank() && item.videoId == currentVideoId,
                 onPlay = { onPlayVideo(item) },
                 onAdd = { onAddToQueue(item) },
               )
@@ -885,6 +930,7 @@ private fun CompactVideoRow(
   channel: String,
   duration: String,
   thumbnailUrl: String,
+  isNowPlaying: Boolean = false,
   onPlay: () -> Unit,
   onAdd: () -> Unit,
 ) {
@@ -893,6 +939,15 @@ private fun CompactVideoRow(
       .fillMaxWidth()
       .height(62.dp)
       .clip(RoundedCornerShape(8.dp))
+      .then(
+        if (isNowPlaying) {
+          Modifier
+            .background(Color(0x226366F1))
+            .border(1.dp, CinemaIndigo, RoundedCornerShape(8.dp))
+        } else {
+          Modifier
+        },
+      )
       .clickable(onClick = onPlay)
       .padding(6.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -912,18 +967,33 @@ private fun CompactVideoRow(
           modifier = Modifier.fillMaxSize(),
         )
       }
+      if (isNowPlaying) {
+        Text(
+          text = "▶ Playing",
+          color = Color.White,
+          fontSize = 8.5.sp,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(2.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(CinemaIndigo)
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+        )
+      }
       if (duration.isNotBlank()) {
+        val isLive = duration.equals("LIVE", ignoreCase = true)
         Text(
           text = duration,
           color = Color.White,
-          fontSize = 9.sp,
-          fontWeight = FontWeight.Medium,
+          fontSize = 9.5.sp,
+          fontWeight = FontWeight.Bold,
           modifier = Modifier
             .align(Alignment.BottomEnd)
             .padding(2.dp)
             .clip(RoundedCornerShape(3.dp))
-            .background(Color(0xCC000000))
-            .padding(horizontal = 3.dp, vertical = 1.dp),
+            .background(if (isLive) Color(0xFFDC2626) else Color(0xD9000000))
+            .padding(horizontal = 4.dp, vertical = 1.dp),
         )
       }
     }
