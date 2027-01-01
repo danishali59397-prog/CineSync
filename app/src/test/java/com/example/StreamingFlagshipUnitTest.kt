@@ -215,5 +215,18 @@ class StreamingFlagshipUnitTest {
     var list = emptyList<Int>()
     repeat(20) { list = com.example.flagship.FloatingReactionCap.addCapped(list, it) }
     assertEquals(12, list.size)
+
+    // Soundboard popup cap (max 4)
+    var popups = emptyList<String>()
+    repeat(8) { popups = com.example.flagship.SoundboardPopupCap.addCapped(popups, "p$it") }
+    assertEquals(4, popups.size)
+
+    // Sync Pulse 5s heartbeat window
+    val pulse = com.example.flagship.SyncPulseWindow(windowMs = 5_000L)
+    assertTrue(!pulse.onPartnerTap(1_000L))
+    pulse.onInitiate(1_000L)
+    assertTrue(pulse.onPartnerTap(4_500L))
+    pulse.onInitiate(1_000L)
+    assertTrue(!pulse.onPartnerTap(7_000L))
   }
 }

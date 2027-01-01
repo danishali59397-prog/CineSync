@@ -813,7 +813,7 @@ internal fun ChatBubble(
         alpha = entryProgress.value
         translationY = (1f - entryProgress.value) * 10f
       }
-      .padding(bottom = if (groupedReactions.isNotEmpty()) 14.dp else 0.dp)
+      .padding(bottom = if (groupedReactions.isNotEmpty()) 18.dp else 0.dp)
       .then(
         if (swipeEnabled) {
           Modifier.pointerInput(msg.id) {
@@ -1160,7 +1160,7 @@ internal fun ChatBubble(
             modifier = Modifier
               .offset(
                 x = if (msg.isMine) (-4).dp else 4.dp,
-                y = 14.dp,
+                y = 16.dp,
               )
               .testTag("reaction_pills_${msg.id}"),
           ) {

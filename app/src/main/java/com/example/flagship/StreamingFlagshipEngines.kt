@@ -572,3 +572,45 @@ object FloatingReactionCap {
     return if (next.size > MAX_PARTICLES) next.takeLast(MAX_PARTICLES) else next
   }
 }
+
+enum class MovieMood(val label: String, val emoji: String) {
+  SNACKING("Snacking", "🍿"),
+  SCARED("Scared", "😱"),
+  EMOTIONAL("Emotional", "😭"),
+  LAUGHING("Laughing", "🤣"),
+  LOVING_IT("Loving it", "❤️"),
+  SLEEPY("Sleepy", "😴"),
+}
+
+object SoundboardPopupCap {
+  const val MAX_POPUPS = 4
+  const val AUTO_DISMISS_MS = 1_500L
+
+  fun <T> addCapped(current: List<T>, item: T): List<T> {
+    val next = current + item
+    return if (next.size > MAX_POPUPS) next.takeLast(MAX_POPUPS) else next
+  }
+}
+
+/**
+ * Tracks the 5-second synchronized "Sync Pulse" heartbeat window.
+ * Triggers a synced haptic pulse + ripple when both partners tap within 5s.
+ */
+class SyncPulseWindow(private val windowMs: Long = 5_000L) {
+  private var initiatorTapMs: Long? = null
+
+  fun onInitiate(nowMs: Long) {
+    initiatorTapMs = nowMs
+  }
+
+  fun onPartnerTap(nowMs: Long): Boolean {
+    val start = initiatorTapMs ?: return false
+    val matched = (nowMs - start) in 0L..windowMs
+    if (matched) initiatorTapMs = null
+    return matched
+  }
+
+  fun reset() {
+    initiatorTapMs = null
+  }
+}
