@@ -1079,6 +1079,64 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     emitQueueSync()
   }
 
+  fun playDiscoveryVideo(item: com.example.discovery.YouTubeVideoItem) {
+    val mode = if (item.isDirectUrl) WatchMode.DIRECT_URL else WatchMode.YOUTUBE
+    val ref = if (item.isDirectUrl) item.sourceUrl else item.videoId
+    switchToDiscoveredVideo(
+      SharedQueueItem(
+        id = ref,
+        title = item.title,
+        channel = item.channel,
+        durationText = item.durationText,
+        watchMode = mode,
+        sourceUrl = item.sourceUrl,
+      ),
+      fromRemote = false,
+    )
+  }
+
+  fun playDiscoveryDirectLink(url: String, title: String) {
+    val cleanUrl = url.trim()
+    if (cleanUrl.isEmpty()) return
+    val detected = com.example.discovery.DiscoverySmartLink.detect(cleanUrl)
+    if (detected is com.example.discovery.DetectedSmartLink.DirectMediaLink) {
+      playDirectStreamUrl(cleanUrl, title.ifBlank { detected.label })
+    } else {
+      syncWebPage(cleanUrl, title.ifBlank { "Web Video" })
+    }
+  }
+
+  fun addToSharedQueue(item: com.example.discovery.YouTubeVideoItem) {
+    val mode = if (item.isDirectUrl) WatchMode.DIRECT_URL else WatchMode.YOUTUBE
+    val ref = if (item.isDirectUrl) item.sourceUrl else item.videoId
+    addVideoToSharedQueue(
+      SharedQueueItem(
+        id = ref,
+        title = item.title,
+        channel = item.channel,
+        durationText = item.durationText,
+        watchMode = mode,
+        sourceUrl = item.sourceUrl,
+      ),
+    )
+  }
+
+  fun playSharedQueueItem(item: com.example.discovery.SharedQueueItem) {
+    val mode = if (item.isDirectUrl) WatchMode.DIRECT_URL else WatchMode.YOUTUBE
+    val ref = if (item.isDirectUrl) item.resolvedSourceUrl else item.videoId.ifBlank { item.id }
+    switchToDiscoveredVideo(
+      SharedQueueItem(
+        id = ref,
+        title = item.title,
+        channel = item.channel,
+        durationText = item.duration,
+        watchMode = mode,
+        sourceUrl = item.resolvedSourceUrl,
+      ),
+      fromRemote = false,
+    )
+  }
+
   fun playNextFromSharedQueue() {
     val (next, remaining) = SharedRoomQueueReducer.popNext(_sharedQueue.value)
     if (next == null) return

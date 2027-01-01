@@ -3,18 +3,27 @@ package com.example.discovery
 import androidx.compose.runtime.Immutable
 import com.example.player.YouTubeUrlParser
 import com.example.sync.SyncJson
+import java.util.Locale
 
 @Immutable
 data class YouTubeVideoItem(
   val videoId: String,
   val title: String,
   val channel: String = "",
-  val duration: String = "",
-  val viewsAndAge: String = "",
+  val durationText: String = "",
+  val viewCountText: String = "",
+  val publishedText: String = "",
+  val viewsAndAge: String = listOf(viewCountText, publishedText)
+    .filter { it.isNotBlank() }
+    .joinToString(" • "),
   val thumbnailUrl: String = thumbnailFor(videoId),
-  val sourceUrl: String = "https://www.youtube.com/watch?v=$videoId",
+  val sourceUrl: String = if (videoId.isNotBlank()) "https://www.youtube.com/watch?v=$videoId" else "",
   val isDirectUrl: Boolean = false,
+  val isLive: Boolean = durationText.equals("LIVE", ignoreCase = true),
 ) {
+  val duration: String
+    get() = durationText
+
   companion object {
     fun thumbnailFor(videoId: String): String =
       if (videoId.isNotBlank()) "https://i.ytimg.com/vi/$videoId/mqdefault.jpg" else ""
@@ -89,7 +98,7 @@ object SongTitleDeduplicator {
   fun isSpamClip(item: YouTubeVideoItem): Boolean {
     val lowerTitle = item.title.lowercase()
     if (SPAM_PHRASES.any { lowerTitle.contains(it) }) return true
-    val durSec = parseDurationSeconds(item.duration)
+    val durSec = parseDurationSeconds(item.durationText)
     if (durSec != null && durSec in 1 until 45) return true
     return false
   }
@@ -368,6 +377,78 @@ object YouTubeDiscoveryParser {
   private val LENGTH_RUNS_REGEX = Regex(""""lengthText"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\])*)"""")
   private val VIEWS_SIMPLE_REGEX = Regex(""""shortViewCountText"\s*:\s*\{[^{}]*?"simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
   private val PUBLISHED_SIMPLE_REGEX = Regex(""""publishedTimeText"\s*:\s*\{[^{}]*?"simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
+  private val REJECTED_DURATION_WORDS = listOf(
+    "ago", "view", "streamed", "watching", "subscriber", "premier", "upcoming",
+    "hour", "minute", "min ", "second", "sec ", "day", "week", "month", "year",
+    "now", "new", "short",
+  )
+
+  fun isValidVideoId(id: String): Boolean {
+    if (id.length != 11) return false
+    return id.all { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' }
+  }
+
+  fun parseRealDurationText(vararg candidates: String?): String {
+    for (raw in candidates) {
+      val trimmed = raw?.trim().orEmpty()
+      if (trimmed.isEmpty()) continue
+      val upper = trimmed.uppercase(Locale.US)
+      if (upper == "LIVE" || upper == "LIVE NOW") return "LIVE"
+      if (upper.startsWith("PT")) {
+        parseIsoDuration(upper)?.let { return it }
+        continue
+      }
+      val lower = trimmed.lowercase(Locale.US)
+      if (REJECTED_DURATION_WORDS.any { lower.contains(it) }) continue
+      val normalized = trimmed.replace('.', ':')
+      if (isClockTimestamp(normalized)) return normalized
+    }
+    return ""
+  }
+
+  private fun isClockTimestamp(value: String): Boolean {
+    val parts = value.split(':')
+    if (parts.size !in 2..3) return false
+    if (parts.any { it.isEmpty() || !it.all(Char::isDigit) }) return false
+    if (parts.first().length !in 1..3) return false
+    for (i in 1 until parts.size) {
+      val part = parts[i]
+      if (part.length != 2) return false
+      val num = part.toIntOrNull() ?: return false
+      if (num !in 0..59) return false
+    }
+    return true
+  }
+
+  private fun parseIsoDuration(iso: String): String? {
+    if (!iso.startsWith("PT") || iso.length < 4) return null
+    var hours = 0L
+    var minutes = 0L
+    var seconds = 0L
+    var numBuf = StringBuilder()
+    var hasAny = false
+    for (i in 2 until iso.length) {
+      val ch = iso[i]
+      if (ch.isDigit()) {
+        numBuf.append(ch)
+      } else {
+        val value = numBuf.toString().toLongOrNull() ?: return null
+        numBuf = StringBuilder()
+        when (ch) {
+          'H' -> { hours = value; hasAny = true }
+          'M' -> { minutes = value; hasAny = true }
+          'S' -> { seconds = value; hasAny = true }
+          else -> return null
+        }
+      }
+    }
+    if (!hasAny || numBuf.isNotEmpty()) return null
+    return if (hours > 0L) {
+      String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+      String.format(Locale.US, "%d:%02d", minutes, seconds)
+    }
+  }
 
   /**
    * Parses Google/YouTube Firefox autocomplete response:
@@ -453,7 +534,18 @@ object YouTubeDiscoveryParser {
   fun parseSearchResultsHtml(html: String, maxItems: Int = 15): List<YouTubeVideoItem> {
     if (html.isBlank()) return emptyList()
     val payload = extractYtInitialDataJson(html) ?: html
-    return parseRendererBlocks(payload, VIDEO_RENDERER_REGEX, excludeVideoId = null, maxItems = maxItems)
+    val primary = parseRendererBlocks(payload, VIDEO_RENDERER_REGEX, excludeVideoId = null, maxItems = maxItems)
+    if (primary.size >= maxItems) return primary
+    val compact = parseRendererBlocks(payload, COMPACT_VIDEO_RENDERER_REGEX, excludeVideoId = null, maxItems = maxItems)
+    if (compact.isEmpty()) return primary
+    val seen = primary.mapTo(HashSet()) { it.videoId }
+    val merged = ArrayList<YouTubeVideoItem>(maxItems)
+    merged.addAll(primary)
+    for (item in compact) {
+      if (merged.size >= maxItems) break
+      if (seen.add(item.videoId)) merged.add(item)
+    }
+    return merged
   }
 
   fun parseRelatedVideosHtml(
@@ -500,22 +592,26 @@ object YouTubeDiscoveryParser {
       val rawDuration = LENGTH_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1)
         ?: LENGTH_RUNS_REGEX.find(block)?.groupValues?.getOrNull(1)
         ?: ""
-      val duration = unescapeJsonString(rawDuration).trim()
+      val duration = parseRealDurationText(unescapeJsonString(rawDuration).trim())
 
       val rawViews = VIEWS_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1) ?: ""
       val rawAge = PUBLISHED_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1) ?: ""
-      val viewsAndAge = listOf(
-        unescapeJsonString(rawViews).trim(),
-        unescapeJsonString(rawAge).trim(),
-      ).filter { it.isNotEmpty() }.joinToString(" • ")
+      val cleanViews = unescapeJsonString(rawViews).trim()
+      val cleanAge = unescapeJsonString(rawAge).trim()
+      val viewsAndAge = listOf(cleanViews, cleanAge)
+        .filter { it.isNotEmpty() }
+        .joinToString(" • ")
 
       results.add(
         YouTubeVideoItem(
           videoId = videoId,
           title = title,
           channel = channel,
-          duration = duration,
+          durationText = duration,
+          viewCountText = cleanViews,
+          publishedText = cleanAge,
           viewsAndAge = viewsAndAge,
+          isLive = duration.equals("LIVE", ignoreCase = true),
         ),
       )
     }

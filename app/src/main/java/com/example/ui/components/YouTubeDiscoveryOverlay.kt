@@ -755,7 +755,7 @@ private fun DiscoveryPanelContent(
               CompactVideoRow(
                 title = item.title,
                 channel = meta,
-                duration = item.duration,
+                duration = item.durationText,
                 thumbnailUrl = item.thumbnailUrl,
                 isNowPlaying = item.videoId.isNotBlank() && item.videoId == currentVideoId,
                 onPlay = { onPlayVideo(item) },

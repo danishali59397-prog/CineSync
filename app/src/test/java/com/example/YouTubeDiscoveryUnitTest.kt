@@ -145,14 +145,14 @@ class YouTubeDiscoveryUnitTest {
     val currentId = "cur12345678"
     val currentTitle = "Kesariya (Official Video) | Arijit Singh"
     val candidates = listOf(
-      com.example.discovery.YouTubeVideoItem(videoId = currentId, title = currentTitle, duration = "4:28"),
-      com.example.discovery.YouTubeVideoItem(videoId = "dup11111111", title = "Kesariya Lyrics [Slowed + Reverb]", duration = "4:45"),
-      com.example.discovery.YouTubeVideoItem(videoId = "dup22222222", title = "Kesariya Full Audio HD - Reupload", duration = "4:30"),
-      com.example.discovery.YouTubeVideoItem(videoId = "sp111111111", title = "Best Romantic WhatsApp Status", duration = "0:30"),
-      com.example.discovery.YouTubeVideoItem(videoId = "sp222222222", title = "Short Clip", duration = "0:25"),
-      com.example.discovery.YouTubeVideoItem(videoId = "ok111111111", title = "Apna Bana Le (Official Video) | Bhediya", duration = "4:21"),
-      com.example.discovery.YouTubeVideoItem(videoId = "ok222222222", title = "Apna Bana Le - Lyrics Video", duration = "4:20"),
-      com.example.discovery.YouTubeVideoItem(videoId = "ok333333333", title = "Raataan Lambiyan (Full Video)", duration = "3:50"),
+      com.example.discovery.YouTubeVideoItem(videoId = currentId, title = currentTitle, durationText = "4:28"),
+      com.example.discovery.YouTubeVideoItem(videoId = "dup11111111", title = "Kesariya Lyrics [Slowed + Reverb]", durationText = "4:45"),
+      com.example.discovery.YouTubeVideoItem(videoId = "dup22222222", title = "Kesariya Full Audio HD - Reupload", durationText = "4:30"),
+      com.example.discovery.YouTubeVideoItem(videoId = "sp111111111", title = "Best Romantic WhatsApp Status", durationText = "0:30"),
+      com.example.discovery.YouTubeVideoItem(videoId = "sp222222222", title = "Short Clip", durationText = "0:25"),
+      com.example.discovery.YouTubeVideoItem(videoId = "ok111111111", title = "Apna Bana Le (Official Video) | Bhediya", durationText = "4:21"),
+      com.example.discovery.YouTubeVideoItem(videoId = "ok222222222", title = "Apna Bana Le - Lyrics Video", durationText = "4:20"),
+      com.example.discovery.YouTubeVideoItem(videoId = "ok333333333", title = "Raataan Lambiyan (Full Video)", durationText = "3:50"),
     )
     val seenIds = LinkedHashSet<String>()
     val seenTitles = LinkedHashSet<String>()
