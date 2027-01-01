@@ -108,6 +108,7 @@ enum class SyncEventType {
   DOODLE_STICKER,
   USER_MOOD,
   SYNC_PULSE,
+  CINEMA_FX,
 }
 
 @Immutable

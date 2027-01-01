@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -13,7 +14,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +77,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -129,42 +131,99 @@ private data class DetectedSmartLink(
   val mediaRef: String,
 )
 
+private const val SEARCH_HANDLE_PREFS_NAME = "cinesync_prefs"
+private const val KEY_HANDLE_OFFSET_Y = "search_handle_offset_y_px"
+private const val KEY_HANDLE_DOCKED_RIGHT = "search_handle_docked_right"
+
 /**
- * Minimal, unobtrusive, vertically draggable right-edge pill handle ("🔍").
- * Uses draw-phase graphicsLayer translationY for silky zero-recomposition dragging.
+ * Minimal, unobtrusive, draggable floating pill handle ("🔍"), defaulting to the LEFT edge.
+ * Persists dragged Y offset and docked edge (left/right) in SharedPreferences (`cinesync_prefs`)
+ * so it stays exactly where the user placed it across drawer toggles and app restarts.
  */
 @Composable
 fun FloatingSearchHandle(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
   val density = LocalDensity.current
-  var dragOffsetPx by rememberSaveable { mutableFloatStateOf(0f) }
+  val prefs = remember(context) {
+    context.applicationContext.getSharedPreferences(SEARCH_HANDLE_PREFS_NAME, Context.MODE_PRIVATE)
+  }
+  var dragOffsetY by remember { mutableFloatStateOf(prefs.getFloat(KEY_HANDLE_OFFSET_Y, 0f)) }
+  var dragOffsetX by remember { mutableFloatStateOf(0f) }
+  var dockedRight by remember { mutableStateOf(prefs.getBoolean(KEY_HANDLE_DOCKED_RIGHT, false)) }
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-    val maxOffsetPx = with(density) { (maxHeight - 160.dp).coerceAtLeast(80.dp).toPx() / 2f }
+    val maxOffsetYPx = with(density) { (maxHeight - 160.dp).coerceAtLeast(80.dp).toPx() / 2f }
+    val widthPx = with(density) { maxWidth.toPx() }
+    val pillShape = if (dockedRight) {
+      RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
+    } else {
+      RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
+    }
+    val edgePadding = if (dockedRight) {
+      Modifier.padding(end = 2.dp)
+    } else {
+      Modifier.padding(start = 2.dp)
+    }
 
     Box(
       modifier = Modifier
-        .align(Alignment.CenterEnd)
-        .graphicsLayer { translationY = dragOffsetPx.coerceIn(-maxOffsetPx, maxOffsetPx) }
-        .pointerInput(maxOffsetPx) {
-          detectVerticalDragGestures { change, dragAmount ->
+        .align(if (dockedRight) Alignment.CenterEnd else Alignment.CenterStart)
+        .then(edgePadding)
+        .graphicsLayer {
+          translationX = dragOffsetX
+          translationY = dragOffsetY.coerceIn(-maxOffsetYPx, maxOffsetYPx)
+        }
+        .pointerInput(maxOffsetYPx, widthPx, dockedRight) {
+          detectDragGestures(
+            onDragEnd = {
+              val crossedCenter = if (dockedRight) {
+                dragOffsetX < -(widthPx * 0.35f)
+              } else {
+                dragOffsetX > (widthPx * 0.35f)
+              }
+              val nextDockedRight = if (crossedCenter) !dockedRight else dockedRight
+              val clampedY = dragOffsetY.coerceIn(-maxOffsetYPx, maxOffsetYPx)
+              dragOffsetY = clampedY
+              dragOffsetX = 0f
+              dockedRight = nextDockedRight
+              prefs.edit()
+                .putFloat(KEY_HANDLE_OFFSET_Y, clampedY)
+                .putBoolean(KEY_HANDLE_DOCKED_RIGHT, nextDockedRight)
+                .apply()
+            },
+            onDragCancel = {
+              dragOffsetX = 0f
+            },
+          ) { change, dragAmount ->
             change.consume()
-            dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(-maxOffsetPx, maxOffsetPx)
+            dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-maxOffsetYPx, maxOffsetYPx)
+            val maxX = (widthPx - 64f).coerceAtLeast(100f)
+            dragOffsetX = if (dockedRight) {
+              (dragOffsetX + dragAmount.x).coerceIn(-maxX, 0f)
+            } else {
+              (dragOffsetX + dragAmount.x).coerceIn(0f, maxX)
+            }
           }
         }
         .minimumInteractiveComponentSize()
         .alpha(0.76f)
-        .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
+        .clip(pillShape)
         .background(HandleBg)
         .border(
           width = 0.8.dp,
           color = IndigoBorder,
-          shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+          shape = pillShape,
         )
         .clickable(onClick = onClick)
-        .padding(start = 10.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)
+        .padding(
+          start = if (dockedRight) 10.dp else 8.dp,
+          end = if (dockedRight) 8.dp else 10.dp,
+          top = 12.dp,
+          bottom = 12.dp,
+        )
         .testTag("floating_search_handle"),
       contentAlignment = Alignment.Center,
     ) {
@@ -312,10 +371,20 @@ private fun DiscoveryDrawerContent(
     derivedStateOf { detectSmartLink(searchDraft.text) }
   }
 
+  var mixRefreshOffset by remember { mutableIntStateOf(0) }
+
   fun loadVideos(reset: Boolean, pageToLoad: Int = 0, forceRefresh: Boolean = false) {
     val isCategoryFetch = activeSearchQuery.isBlank()
-    val categoryKey = if (selectedCategory == "All" && currentVideoId.isNotBlank()) {
-      "All:$currentVideoId"
+    val effectivePage = if (forceRefresh && selectedCategory == "All" && isCategoryFetch) {
+      mixRefreshOffset += 1
+      mixRefreshOffset
+    } else if (selectedCategory == "All" && isCategoryFetch) {
+      pageToLoad + mixRefreshOffset
+    } else {
+      pageToLoad
+    }
+    val categoryKey = if (selectedCategory == "All") {
+      "All:$currentVideoId:$mixRefreshOffset"
     } else {
       selectedCategory
     }
@@ -323,7 +392,7 @@ private fun DiscoveryDrawerContent(
     if (reset) {
       fetchJob?.cancel()
       if (!forceRefresh && isCategoryFetch && pageToLoad == 0) {
-        val cached = categoryCache[categoryKey] ?: client.getCachedCategory(selectedCategory)
+        val cached = categoryCache[categoryKey] ?: if (selectedCategory != "All") client.getCachedCategory(selectedCategory) else null
         if (!cached.isNullOrEmpty()) {
           categoryCache[categoryKey] = cached
           videos = cached
@@ -341,7 +410,7 @@ private fun DiscoveryDrawerContent(
       endReached = false
       if (forceRefresh) {
         categoryCache.remove(categoryKey)
-        client.clearCache()
+        if (selectedCategory != "All") client.clearCache()
       }
     } else {
       if (isLoading || isLoadingMore || endReached) return
@@ -358,8 +427,7 @@ private fun DiscoveryDrawerContent(
       val timedResult = withTimeoutOrNull(6_000L) {
         when {
           capturedQuery.isNotBlank() -> client.fetchSearch(capturedQuery, pageToLoad)
-          capturedCategory == "All" && currentVideoId.isNotBlank() ->
-            client.fetchRelated(currentVideoId, currentMediaTitle, pageToLoad)
+          capturedCategory == "All" -> client.fetchDiverseForYou(excludeVideoId = currentVideoId, page = effectivePage)
           else -> client.fetchCategory(capturedCategory, pageToLoad)
         }
       }
@@ -1007,10 +1075,9 @@ private fun YouTubeSuggestionRow(
   onPlay: () -> Unit,
   onQueue: () -> Unit,
 ) {
+  val safeDuration = item.durationText.takeIf { it.isNotBlank() && !it.contains("ago", ignoreCase = true) }.orEmpty()
   val metaParts = listOfNotNull(
     item.channel.takeIf { it.isNotBlank() },
-    item.viewCountText.takeIf { it.isNotBlank() },
-    item.publishedText.takeIf { it.isNotBlank() },
   )
   Row(
     modifier = Modifier
@@ -1040,7 +1107,7 @@ private fun YouTubeSuggestionRow(
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
       )
-      if (item.durationText.isNotBlank()) {
+      if (safeDuration.isNotBlank()) {
         Box(
           modifier = Modifier
             .align(Alignment.BottomEnd)
@@ -1050,7 +1117,7 @@ private fun YouTubeSuggestionRow(
             .padding(horizontal = 4.dp, vertical = 1.dp),
         ) {
           Text(
-            text = item.durationText,
+            text = safeDuration,
             color = Color.White,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,

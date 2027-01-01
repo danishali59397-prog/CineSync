@@ -909,6 +909,8 @@ private fun PlayerRoomRoute(
   val syncPulseActive by viewModel.syncPulseActive.collectAsStateWithLifecycle()
   val myLiveStarRating by viewModel.myLiveStarRating.collectAsStateWithLifecycle()
   val partnerStarRating by viewModel.partnerRating.collectAsStateWithLifecycle()
+  val activeCinemaFx by viewModel.activeCinemaFx.collectAsStateWithLifecycle()
+  val fxCooldownUntilMs by viewModel.fxCooldownUntilMs.collectAsStateWithLifecycle()
 
   PlayerRoomScreen(
     session = session,
@@ -1102,6 +1104,10 @@ private fun PlayerRoomRoute(
     onQuickProChipTap = viewModel::handleQuickProChip,
     onGetCurrentPositionMs = viewModel::getCurrentPlaybackPositionMs,
     onDismissCinemaFloat = viewModel::dismissCinemaFloat,
+    activeCinemaFx = activeCinemaFx,
+    fxCooldownUntilMs = fxCooldownUntilMs,
+    onTriggerCinemaFx = viewModel::triggerCinemaFx,
+    onClearCinemaFx = viewModel::clearActiveCinemaFx,
   )
 }
 

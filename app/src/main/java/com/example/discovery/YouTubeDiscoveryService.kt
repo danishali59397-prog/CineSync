@@ -1,6 +1,9 @@
 package com.example.discovery
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -139,21 +142,38 @@ object YouTubeDiscoveryService {
   }
 
   /**
-   * Fetches a fresh batch of candidate videos using rotating query index [pageIndex].
-   * For page 0 with a valid [videoId], prefers YouTube related results first.
+   * Fetches a diverse mix of candidate videos across 4 rotating distinct buckets
+   * (trending, songs, movies, comedy, cartoons, lofi, viral entertainment) in parallel,
+   * interleaved round-robin so suggestions never stay locked to the playing video's genre.
    */
   suspend fun fetchVariedForYouBatch(
     videoId: String,
     currentTitle: String,
     pageIndex: Int,
     maxItems: Int = 20,
-  ): Result<List<YouTubeVideoItem>> {
-    if (pageIndex == 0 && videoId.isNotBlank()) {
-      return fetchRelatedVideos(videoId = videoId, fallbackTitle = currentTitle, maxItems = maxItems)
+  ): Result<List<YouTubeVideoItem>> = coroutineScope {
+    val buckets = DiscoveryMixBuilder.selectRotatingBuckets(pageIndex = pageIndex, bucketCount = 4)
+    val deferred = buckets.map { query ->
+      async(Dispatchers.IO) {
+        searchVideos(query = query, maxItems = 12).getOrDefault(emptyList())
+      }
     }
-    val queries = buildVariedForYouQueries(currentTitle)
-    val query = queries[pageIndex % queries.size]
-    return searchVideos(query = query, maxItems = maxItems)
+    val rawBuckets = deferred.awaitAll()
+    val mixed = DiscoveryMixBuilder.mixRoundRobin(
+      buckets = rawBuckets,
+      excludeVideoId = videoId.trim(),
+      maxItems = maxItems,
+      maxConsecutiveSameChannel = 1,
+      maxPerChannel = 2,
+      rotateSeed = pageIndex,
+    )
+    if (mixed.isNotEmpty()) {
+      Result.success(mixed)
+    } else {
+      val fallbackQuery = buildVariedForYouQueries(currentTitle).let { it[pageIndex % it.size] }
+      searchVideos(query = fallbackQuery, maxItems = maxItems)
+        .map { list -> list.filterNot { it.videoId == videoId.trim() } }
+    }
   }
 
   private fun executeGet(url: String): String? = runCatching { executeGetOrThrow(url) }.getOrNull()

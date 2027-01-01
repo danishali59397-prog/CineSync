@@ -152,7 +152,9 @@ import com.example.cinema.PartnerPresence
 import com.example.cinema.QuickRepliesCodec
 import com.example.cinema.SleepTimerState
 import com.example.cinema.SpoilerChatCodec
+import com.example.model.ActiveCinemaFx
 import com.example.model.ChatMessage
+import com.example.model.CinemaFxType
 import com.example.model.ConnectionState
 import com.example.model.ReactionParticle
 import com.example.model.RelayDiagnostics
@@ -173,6 +175,8 @@ import com.example.sync.RoomPresenceStatus
 import com.example.ui.components.ChatBubble
 import com.example.ui.components.ChatCornerToast
 import com.example.ui.components.ChatDrawerOverlay
+import com.example.ui.components.CinemaFxMenuButton
+import com.example.ui.components.CinemaFxOverlay
 import com.example.ui.components.CinemaTypingBar
 import com.example.ui.components.DiscoveryDrawerOverlay
 import com.example.ui.components.FloatingSearchHandle
@@ -408,6 +412,11 @@ fun PlayerRoomScreen(
   onQuickProChipTap: (ProQuickChip) -> Unit = {},
   onGetCurrentPositionMs: (() -> Long)? = null,
   onDismissCinemaFloat: () -> Unit = {},
+  // Synced Cinema FX Overlays
+  activeCinemaFx: ActiveCinemaFx? = null,
+  fxCooldownUntilMs: Long = 0L,
+  onTriggerCinemaFx: (CinemaFxType) -> Unit = {},
+  onClearCinemaFx: (String?) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -1896,6 +1905,12 @@ fun PlayerRoomScreen(
               }
             }
             Spacer(Modifier.width(2.dp))
+            CinemaFxMenuButton(
+              fxCooldownUntilMs = fxCooldownUntilMs,
+              isFxActive = activeCinemaFx != null,
+              onSelectFx = onTriggerCinemaFx,
+              tint = SyncCyan,
+            )
             IconButton(onClick = onShareInvite, modifier = Modifier.testTag("share_invite_button")) {
               Icon(
                 Icons.Rounded.Share,
@@ -2144,6 +2159,12 @@ fun PlayerRoomScreen(
                   }
                 }
                 Spacer(Modifier.width(4.dp))
+                CinemaFxMenuButton(
+                  fxCooldownUntilMs = fxCooldownUntilMs,
+                  isFxActive = activeCinemaFx != null,
+                  onSelectFx = onTriggerCinemaFx,
+                  tint = SyncCyan,
+                )
               }
               IconButton(onClick = onOpenMoreTools, modifier = Modifier.testTag("more_tools_button")) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.cd_more_tools), tint = ComposeColor.White)
@@ -2485,6 +2506,16 @@ fun PlayerRoomScreen(
           onEditMessage(editingTarget.id, wrapped)
           portraitEditingMessage = null
         },
+      )
+    }
+
+    // Isolated full-screen non-blocking Cinema FX overlay (composes nothing when idle)
+    if (!inPipMode) {
+      CinemaFxOverlay(
+        activeFx = activeCinemaFx,
+        isAppInForeground = isAppInForeground,
+        onFxFinished = { finishedId -> onClearCinemaFx(finishedId) },
+        modifier = Modifier.fillMaxSize(),
       )
     }
   }

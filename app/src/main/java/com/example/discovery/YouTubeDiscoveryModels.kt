@@ -31,6 +31,112 @@ data class YouTubeVideoItem(
 }
 
 /**
+ * Pure-JVM diverse "For You" mix builder.
+ * Interleaves distinct entertainment/music/movie/comedy/cartoon buckets in round-robin order,
+ * excludes the currently playing videoId, deduplicates videoIds, and caps consecutive/total
+ * items per channel so suggestions never collapse into one repetitive genre or artist.
+ */
+object DiscoveryMixBuilder {
+  val DIVERSE_FOR_YOU_BUCKETS: List<String> = listOf(
+    "trending videos india",
+    "latest hindi punjabi songs",
+    "full movie hindi dubbed",
+    "best hindi comedy scenes",
+    "cartoons doraemon shinchan hindi",
+    "lofi chill mashup songs",
+    "viral entertainment videos",
+  )
+
+  fun selectRotatingBuckets(pageIndex: Int, bucketCount: Int = 4): List<String> {
+    val total = DIVERSE_FOR_YOU_BUCKETS.size
+    val safeCount = bucketCount.coerceIn(1, total)
+    val start = ((pageIndex * 2) % total + total) % total
+    return List(safeCount) { offset ->
+      DIVERSE_FOR_YOU_BUCKETS[(start + offset) % total]
+    }
+  }
+
+  fun mixRoundRobin(
+    buckets: List<List<YouTubeVideoItem>>,
+    excludeVideoId: String,
+    maxItems: Int = 18,
+    maxConsecutiveSameChannel: Int = 1,
+    maxPerChannel: Int = 2,
+    rotateSeed: Int = 0,
+  ): List<YouTubeVideoItem> {
+    if (buckets.isEmpty() || maxItems <= 0) return emptyList()
+    val rotatedBuckets = buckets.mapIndexed { idx, list ->
+      val valid = list.filter { it.videoId.isNotBlank() && it.videoId != excludeVideoId }
+      if (valid.size <= 1 || rotateSeed == 0) {
+        valid
+      } else {
+        val shift = ((rotateSeed + idx) % valid.size + valid.size) % valid.size
+        valid.drop(shift) + valid.take(shift)
+      }
+    }
+
+    val seenIds = HashSet<String>()
+    if (excludeVideoId.isNotBlank()) seenIds.add(excludeVideoId)
+    val channelCounts = HashMap<String, Int>()
+    val result = ArrayList<YouTubeVideoItem>(maxItems)
+    val deferred = ArrayList<YouTubeVideoItem>()
+    val cursors = IntArray(rotatedBuckets.size)
+
+    var lastChannel = ""
+    var consecutiveCount = 0
+
+    // Pass 1: Strict round-robin with channel diversity & consecutive cap
+    var progress = true
+    while (result.size < maxItems && progress) {
+      progress = false
+      for (b in rotatedBuckets.indices) {
+        if (result.size >= maxItems) break
+        val bucket = rotatedBuckets[b]
+        while (cursors[b] < bucket.size) {
+          val candidate = bucket[cursors[b]++]
+          if (!seenIds.add(candidate.videoId)) continue
+          progress = true
+          val chKey = candidate.channel.trim().lowercase(Locale.US)
+          val countForChannel = if (chKey.isNotEmpty()) channelCounts[chKey] ?: 0 else 0
+          val hitsConsecutiveCap = chKey.isNotEmpty() && chKey == lastChannel && consecutiveCount >= maxConsecutiveSameChannel
+          val hitsTotalCap = chKey.isNotEmpty() && countForChannel >= maxPerChannel
+          if (hitsConsecutiveCap || hitsTotalCap) {
+            deferred.add(candidate)
+            continue
+          }
+          result.add(candidate)
+          if (chKey.isNotEmpty()) {
+            channelCounts[chKey] = countForChannel + 1
+            if (chKey == lastChannel) {
+              consecutiveCount++
+            } else {
+              lastChannel = chKey
+              consecutiveCount = 1
+            }
+          } else {
+            lastChannel = ""
+            consecutiveCount = 0
+          }
+          break
+        }
+      }
+    }
+
+    // Pass 2: If pool was small, top up remaining slots from deferred (still respecting dedup)
+    if (result.size < maxItems && deferred.isNotEmpty()) {
+      for (item in deferred) {
+        if (result.size >= maxItems) break
+        val chKey = item.channel.trim().lowercase(Locale.US)
+        if (chKey.isNotEmpty() && (channelCounts[chKey] ?: 0) >= maxPerChannel) continue
+        result.add(item)
+        if (chKey.isNotEmpty()) channelCounts[chKey] = (channelCounts[chKey] ?: 0) + 1
+      }
+    }
+    return result
+  }
+}
+
+/**
  * Pure-JVM song/video title normalizer and strict anti-duplicate filter for the "For You" tab.
  * Rejects the currently playing song, lyrics/slowed/re-upload duplicates, and short/spam clips.
  */
@@ -375,8 +481,10 @@ object YouTubeDiscoveryParser {
   private val CHANNEL_SHORT_BYLINE_REGEX = Regex(""""shortBylineText"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\])*)"""")
   private val LENGTH_SIMPLE_REGEX = Regex(""""lengthText"\s*:\s*\{[^{}]*?"simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
   private val LENGTH_RUNS_REGEX = Regex(""""lengthText"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\])*)"""")
-  private val VIEWS_SIMPLE_REGEX = Regex(""""shortViewCountText"\s*:\s*\{[^{}]*?"simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
-  private val PUBLISHED_SIMPLE_REGEX = Regex(""""publishedTimeText"\s*:\s*\{[^{}]*?"simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
+  private val SIMPLE_TEXT_REGEX = Regex(""""simpleText"\s*:\s*"((?:\\.|[^"\\])*)"""")
+  private val TEXT_RUNS_REGEX = Regex(""""runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\])*)"""")
+  private val LENGTH_SECONDS_REGEX = Regex(""""lengthSeconds"\s*:\s*"?(\d+)"?""")
+  private val ISO_DURATION_REGEX = Regex(""""duration"\s*:\s*"(PT[0-9HMS]+)"""")
   private val REJECTED_DURATION_WORDS = listOf(
     "ago", "view", "streamed", "watching", "subscriber", "premier", "upcoming",
     "hour", "minute", "min ", "second", "sec ", "day", "week", "month", "year",
@@ -386,6 +494,18 @@ object YouTubeDiscoveryParser {
   fun isValidVideoId(id: String): Boolean {
     if (id.length != 11) return false
     return id.all { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' }
+  }
+
+  fun formatDurationSeconds(totalSeconds: Long): String {
+    if (totalSeconds <= 0L) return ""
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+      String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+      String.format(Locale.US, "%d:%02d", minutes, seconds)
+    }
   }
 
   fun parseRealDurationText(vararg candidates: String?): String {
@@ -402,6 +522,9 @@ object YouTubeDiscoveryParser {
       if (REJECTED_DURATION_WORDS.any { lower.contains(it) }) continue
       val normalized = trimmed.replace('.', ':')
       if (isClockTimestamp(normalized)) return normalized
+      if (trimmed.all(Char::isDigit)) {
+        trimmed.toLongOrNull()?.takeIf { it > 0L }?.let { return formatDurationSeconds(it) }
+      }
     }
     return ""
   }
@@ -589,18 +712,18 @@ object YouTubeDiscoveryParser {
         ?: ""
       val channel = unescapeJsonString(rawChannel).trim()
 
-      val rawDuration = LENGTH_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1)
-        ?: LENGTH_RUNS_REGEX.find(block)?.groupValues?.getOrNull(1)
-        ?: ""
-      val duration = parseRealDurationText(unescapeJsonString(rawDuration).trim())
-
-      val rawViews = VIEWS_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1) ?: ""
-      val rawAge = PUBLISHED_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1) ?: ""
-      val cleanViews = unescapeJsonString(rawViews).trim()
-      val cleanAge = unescapeJsonString(rawAge).trim()
-      val viewsAndAge = listOf(cleanViews, cleanAge)
-        .filter { it.isNotEmpty() }
-        .joinToString(" • ")
+      val rawLengthSimple = LENGTH_SIMPLE_REGEX.find(block)?.groupValues?.getOrNull(1)
+      val rawLengthRuns = LENGTH_RUNS_REGEX.find(block)?.groupValues?.getOrNull(1)
+      val overlayCandidate = extractOverlayDurationText(block)
+      val rawLengthSeconds = LENGTH_SECONDS_REGEX.find(block)?.groupValues?.getOrNull(1)
+      val rawIsoDuration = ISO_DURATION_REGEX.find(block)?.groupValues?.getOrNull(1)
+      val duration = parseRealDurationText(
+        rawLengthSimple?.let { unescapeJsonString(it) },
+        rawLengthRuns?.let { unescapeJsonString(it) },
+        overlayCandidate?.let { unescapeJsonString(it) },
+        rawLengthSeconds,
+        rawIsoDuration,
+      )
 
       results.add(
         YouTubeVideoItem(
@@ -608,14 +731,25 @@ object YouTubeDiscoveryParser {
           title = title,
           channel = channel,
           durationText = duration,
-          viewCountText = cleanViews,
-          publishedText = cleanAge,
-          viewsAndAge = viewsAndAge,
+          viewCountText = "",
+          publishedText = "",
+          viewsAndAge = "",
           isLive = duration.equals("LIVE", ignoreCase = true),
         ),
       )
     }
     return results
+  }
+
+  private fun extractOverlayDurationText(block: String): String? {
+    val marker = "\"thumbnailOverlayTimeStatusRenderer\""
+    val idx = block.indexOf(marker)
+    if (idx < 0) return null
+    val braceStart = block.indexOf('{', idx + marker.length)
+    if (braceStart < 0) return null
+    val obj = extractBalancedObject(block, braceStart, maxChars = 1_200) ?: return null
+    return SIMPLE_TEXT_REGEX.find(obj)?.groupValues?.getOrNull(1)
+      ?: TEXT_RUNS_REGEX.find(obj)?.groupValues?.getOrNull(1)
   }
 
   private fun extractBalancedObject(source: String, start: Int, maxChars: Int = 2_500_000): String? {

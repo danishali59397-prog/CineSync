@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -17,11 +18,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -79,6 +81,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
@@ -107,9 +111,13 @@ private val RowDivider = Color(0x1FFFFFFF)
 private val MutedText = Color(0xFF94A3B8)
 private val SubtleCard = Color(0xFF141B2B)
 
+private const val OVERLAY_HANDLE_PREFS_NAME = "cinesync_prefs"
+private const val OVERLAY_KEY_OFFSET_Y = "search_handle_offset_y_px"
+private const val OVERLAY_KEY_DOCKED_RIGHT = "search_handle_docked_right"
+
 /**
- * Minimal, unobtrusive, vertically-draggable floating search pill docked to the right edge.
- * Dragging strictly runs in the draw phase via [Modifier.graphicsLayer].
+ * Minimal, unobtrusive, draggable floating search pill defaulting to the LEFT edge.
+ * Persists Y offset and docked edge in SharedPreferences (`cinesync_prefs`).
  */
 @Composable
 fun FloatingSearchHandle(
@@ -118,35 +126,81 @@ fun FloatingSearchHandle(
   modifier: Modifier = Modifier,
 ) {
   if (!visible) return
-  var dragOffsetY by rememberSaveable { mutableFloatStateOf(0f) }
+  val context = LocalContext.current
+  val density = LocalDensity.current
+  val prefs = remember(context) {
+    context.applicationContext.getSharedPreferences(OVERLAY_HANDLE_PREFS_NAME, Context.MODE_PRIVATE)
+  }
+  var dragOffsetY by remember { mutableFloatStateOf(prefs.getFloat(OVERLAY_KEY_OFFSET_Y, 0f)) }
+  var dragOffsetX by remember { mutableFloatStateOf(0f) }
+  var dockedRight by remember { mutableStateOf(prefs.getBoolean(OVERLAY_KEY_DOCKED_RIGHT, false)) }
 
-  Surface(
-    shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp),
-    color = HandleBg,
-    border = BorderStroke(0.8.dp, HandleBorder),
-    modifier = modifier
-      .graphicsLayer {
-        translationY = dragOffsetY
-        alpha = 0.72f
-      }
-      .pointerInput(Unit) {
-        detectVerticalDragGestures { change, dragAmount ->
-          change.consume()
-          dragOffsetY = (dragOffsetY + dragAmount).coerceIn(-360f, 360f)
+  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val maxOffsetYPx = with(density) { (maxHeight - 160.dp).coerceAtLeast(80.dp).toPx() / 2f }
+    val widthPx = with(density) { maxWidth.toPx() }
+    val pillShape = if (dockedRight) {
+      RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+    } else {
+      RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp)
+    }
+
+    Surface(
+      shape = pillShape,
+      color = HandleBg,
+      border = BorderStroke(0.8.dp, HandleBorder),
+      modifier = Modifier
+        .align(if (dockedRight) Alignment.CenterEnd else Alignment.CenterStart)
+        .padding(start = if (dockedRight) 0.dp else 2.dp, end = if (dockedRight) 2.dp else 0.dp)
+        .graphicsLayer {
+          translationX = dragOffsetX
+          translationY = dragOffsetY.coerceIn(-maxOffsetYPx, maxOffsetYPx)
+          alpha = 0.72f
         }
-      }
-      .clickable(onClick = onClick),
-  ) {
-    Box(
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-      contentAlignment = Alignment.Center,
+        .pointerInput(maxOffsetYPx, widthPx, dockedRight) {
+          detectDragGestures(
+            onDragEnd = {
+              val crossedCenter = if (dockedRight) {
+                dragOffsetX < -(widthPx * 0.35f)
+              } else {
+                dragOffsetX > (widthPx * 0.35f)
+              }
+              val nextDockedRight = if (crossedCenter) !dockedRight else dockedRight
+              val clampedY = dragOffsetY.coerceIn(-maxOffsetYPx, maxOffsetYPx)
+              dragOffsetY = clampedY
+              dragOffsetX = 0f
+              dockedRight = nextDockedRight
+              prefs.edit()
+                .putFloat(OVERLAY_KEY_OFFSET_Y, clampedY)
+                .putBoolean(OVERLAY_KEY_DOCKED_RIGHT, nextDockedRight)
+                .apply()
+            },
+            onDragCancel = {
+              dragOffsetX = 0f
+            },
+          ) { change, dragAmount ->
+            change.consume()
+            dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-maxOffsetYPx, maxOffsetYPx)
+            val maxX = (widthPx - 64f).coerceAtLeast(100f)
+            dragOffsetX = if (dockedRight) {
+              (dragOffsetX + dragAmount.x).coerceIn(-maxX, 0f)
+            } else {
+              (dragOffsetX + dragAmount.x).coerceIn(0f, maxX)
+            }
+          }
+        }
+        .clickable(onClick = onClick),
     ) {
-      Icon(
-        imageVector = Icons.Rounded.Search,
-        contentDescription = "Search YouTube",
-        tint = Color.White,
-        modifier = Modifier.size(19.dp),
-      )
+      Box(
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Search,
+          contentDescription = "Search YouTube",
+          tint = Color.White,
+          modifier = Modifier.size(19.dp),
+        )
+      }
     }
   }
 }
@@ -867,12 +921,9 @@ private fun DiscoveryPanelContent(
               items = videoItems,
               key = { index, item -> "vid_${item.videoId.ifBlank { item.sourceUrl.hashCode().toString() }}_$index" },
             ) { _, item ->
-              val meta = listOf(item.channel, item.viewsAndAge)
-                .filter { it.isNotBlank() }
-                .joinToString(" • ")
               CompactVideoRow(
                 title = item.title,
-                channel = meta,
+                channel = item.channel,
                 duration = item.durationText,
                 thumbnailUrl = item.thumbnailUrl,
                 isNowPlaying = item.videoId.isNotBlank() && item.videoId == currentVideoId,
@@ -1114,18 +1165,19 @@ private fun CompactVideoRow(
             .padding(horizontal = 4.dp, vertical = 1.dp),
         )
       }
-      if (duration.isNotBlank()) {
-        val isLive = duration.equals("LIVE", ignoreCase = true)
+      val safeDuration = duration.takeIf { it.isNotBlank() && !it.contains("ago", ignoreCase = true) }.orEmpty()
+      if (safeDuration.isNotBlank()) {
+        val isLive = safeDuration.equals("LIVE", ignoreCase = true)
         Text(
-          text = duration,
+          text = safeDuration,
           color = Color.White,
-          fontSize = 9.5.sp,
+          fontSize = 10.sp,
           fontWeight = FontWeight.Bold,
           modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(2.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(if (isLive) Color(0xFFDC2626) else Color(0xD9000000))
+            .padding(3.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (isLive) Color(0xDCBE123C) else Color.Black.copy(alpha = 0.85f))
             .padding(horizontal = 4.dp, vertical = 1.dp),
         )
       }

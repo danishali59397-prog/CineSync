@@ -43,11 +43,15 @@ import com.example.data.ScrapbookStats
 import com.example.data.WatchHistoryCodec
 import com.example.data.WatchHistoryEntry
 import com.example.data.WatchMemoryScrapbook
+import com.example.model.ActiveCinemaFx
 import com.example.model.ActiveDialogState
 import com.example.model.ChatMessage
 import com.example.model.ChatReactionReducer
 import com.example.model.ChatStateTracker
 import com.example.model.ChatTypingThrottler
+import com.example.model.CinemaFxCooldownGuard
+import com.example.model.CinemaFxProtocol
+import com.example.model.CinemaFxType
 import com.example.model.ConnectionState
 import com.example.model.ControlPolicy
 import com.example.model.LiveMood
@@ -443,6 +447,13 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private var syncPulseJob: Job? = null
   private val _myLiveStarRating = MutableStateFlow(0)
   val myLiveStarRating: StateFlow<Int> = _myLiveStarRating.asStateFlow()
+
+  private val _activeCinemaFx = MutableStateFlow<ActiveCinemaFx?>(null)
+  val activeCinemaFx: StateFlow<ActiveCinemaFx?> = _activeCinemaFx.asStateFlow()
+  private val _fxCooldownUntilMs = MutableStateFlow(0L)
+  val fxCooldownUntilMs: StateFlow<Long> = _fxCooldownUntilMs.asStateFlow()
+  private val cinemaFxCooldownGuard = CinemaFxCooldownGuard()
+  private var cinemaFxExpiryJob: Job? = null
 
   var exoPlayer: ExoPlayer? = null
     private set
@@ -875,7 +886,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   fun onChatForegroundChanged(inForeground: Boolean) {
     isAppInForeground = inForeground
     _isAppInForegroundFlow.value = inForeground
-    if (inForeground && isActivelyViewingChat()) {
+    if (!inForeground) {
+      clearActiveCinemaFx()
+    } else if (isActivelyViewingChat()) {
       _unreadChatCount.value = chatStateTracker.resetUnread()
       maybeSendChatSeenForLatestPartner()
     }
@@ -1744,6 +1757,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _partnerLiveMood.value = null
     _cinemaFloatMessage.value = null
     _syncPulseActive.value = false
+    cinemaFxExpiryJob?.cancel()
+    _activeCinemaFx.value = null
+    cinemaFxCooldownGuard.reset()
+    _fxCooldownUntilMs.value = 0L
     _myLiveStarRating.value = 0
     _ytPositionMs.value = initialSeekMs
     _ytDurationMs.value = 0L
@@ -1837,6 +1854,10 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _partnerLiveMood.value = null
     _cinemaFloatMessage.value = null
     _syncPulseActive.value = false
+    cinemaFxExpiryJob?.cancel()
+    _activeCinemaFx.value = null
+    cinemaFxCooldownGuard.reset()
+    _fxCooldownUntilMs.value = 0L
     _myLiveStarRating.value = 0
     pingSendTimes.clear()
     syncPingSentTimes.clear()
@@ -2310,6 +2331,55 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     triggerSyncPulseOverlay(withHaptic = true)
     emitEvent(SyncEventType.SYNC_PULSE)
     showTransientStatusPill("💞 Sync Pulse sent!")
+  }
+
+  fun triggerCinemaFx(fxType: CinemaFxType) {
+    val now = System.currentTimeMillis()
+    if (!cinemaFxCooldownGuard.canTrigger(nowMs = now, isFxActive = _activeCinemaFx.value != null)) {
+      val waitSec = ((cinemaFxCooldownGuard.remainingCooldownMs(now) + 999L) / 1000L).coerceAtLeast(1L)
+      showTransientStatusPill("FX cooldown: ${waitSec}s")
+      return
+    }
+    val fxId = UUID.randomUUID().toString().take(10)
+    val fx = CinemaFxProtocol.buildLocalFx(
+      fxId = fxId,
+      fxType = fxType,
+      senderId = selfSenderId,
+      nowMs = now,
+    )
+    startCinemaFx(fx, nowMs = now)
+    val s = _activeSession.value
+    if (s != null && !s.isSolo) {
+      transport.sendEvent(
+        CinemaFxProtocol.toSyncEvent(
+          fx = fx,
+          senderName = displayName.value,
+          isHost = s.isHost,
+        ),
+      )
+    }
+  }
+
+  fun clearActiveCinemaFx(fxId: String? = null) {
+    val current = _activeCinemaFx.value ?: return
+    if (fxId != null && current.fxId != fxId) return
+    cinemaFxExpiryJob?.cancel()
+    cinemaFxExpiryJob = null
+    _activeCinemaFx.value = null
+  }
+
+  private fun startCinemaFx(fx: ActiveCinemaFx, nowMs: Long) {
+    cinemaFxCooldownGuard.markTriggered(nowMs)
+    _fxCooldownUntilMs.value = cinemaFxCooldownGuard.cooldownUntilMs()
+    cinemaFxExpiryJob?.cancel()
+    _activeCinemaFx.value = fx
+    val leadDelay = (fx.executeAtMs - nowMs).coerceIn(0L, 450L)
+    cinemaFxExpiryJob = viewModelScope.launch {
+      delay(leadDelay + fx.durationMs + 250L)
+      if (_activeCinemaFx.value?.fxId == fx.fxId) {
+        _activeCinemaFx.value = null
+      }
+    }
   }
 
   fun submitLiveStarRating(stars: Int) {
@@ -3527,6 +3597,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       SyncEventType.SYNC_PULSE -> {
         triggerSyncPulseOverlay(withHaptic = true)
+      }
+      SyncEventType.CINEMA_FX -> {
+        val fx = CinemaFxProtocol.fromSyncEvent(event) ?: return
+        val nowMs = System.currentTimeMillis()
+        if (CinemaFxProtocol.isStale(fx, nowMs)) return
+        if (!isAppInForeground) return
+        if (!cinemaFxCooldownGuard.canTrigger(nowMs = nowMs, isFxActive = _activeCinemaFx.value != null)) return
+        startCinemaFx(fx, nowMs = nowMs)
       }
       SyncEventType.CHAT_TYPING -> {
         partnerTypingExpiryJob?.cancel()

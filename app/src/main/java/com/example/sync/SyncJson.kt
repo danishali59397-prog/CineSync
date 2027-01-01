@@ -51,7 +51,11 @@ object SyncJson {
       appendBool("ty", event.isTypingFlag)
     }
     event.sceneTimestampMs?.takeIf { it >= 0L }?.let { appendLong("sts", it) }
-    event.effectName.takeIf { it.isNotBlank() && it != "NONE" }?.let { appendField("ef", it.take(24)) }
+    if (event.type == SyncEventType.CINEMA_FX) {
+      event.effectName.takeIf { it.isNotBlank() && it != "NONE" }?.let { appendField("fxType", it.take(24)) }
+    } else {
+      event.effectName.takeIf { it.isNotBlank() && it != "NONE" }?.let { appendField("ef", it.take(24)) }
+    }
     append('}')
   }
 
@@ -91,7 +95,7 @@ object SyncJson {
       reactionEmoji = map.nullableString("re")?.take(16),
       isTypingFlag = map.bool("ty"),
       sceneTimestampMs = map.nullableLong("sts")?.takeIf { it >= 0L },
-      effectName = map.string("ef"),
+      effectName = map.string("fxType").ifBlank { map.string("ef") },
     )
   }
 

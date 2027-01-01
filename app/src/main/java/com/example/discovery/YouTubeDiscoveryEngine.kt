@@ -2,6 +2,9 @@ package com.example.discovery
 
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -411,6 +414,41 @@ class YouTubeDiscoveryClient(
     }
     return fetchSearch(baseQuery, page).onSuccess { items ->
       if (items.isNotEmpty()) putCached(cacheKey, items)
+    }
+  }
+
+  /**
+   * Fetches a diverse mix across 4 rotating distinct queries (trending, songs, movies, comedy,
+   * cartoons, lofi, entertainment) in parallel, interleaved round-robin with channel caps.
+   */
+  suspend fun fetchDiverseForYou(
+    excludeVideoId: String,
+    page: Int = 0,
+    maxItems: Int = PAGE_SIZE,
+  ): Result<List<YouTubeVideoItem>> = coroutineScope {
+    val cacheKey = "mix:$excludeVideoId:$page"
+    getCached(cacheKey)?.let { return@coroutineScope Result.success(it) }
+
+    val bucketQueries = DiscoveryMixBuilder.selectRotatingBuckets(pageIndex = page, bucketCount = 4)
+    val deferredBuckets = bucketQueries.mapIndexed { idx, query ->
+      async(Dispatchers.IO) {
+        fetchSearch(query, page = (page + idx) % 3).getOrDefault(emptyList())
+      }
+    }
+    val rawBuckets = deferredBuckets.awaitAll()
+    val mixed = DiscoveryMixBuilder.mixRoundRobin(
+      buckets = rawBuckets,
+      excludeVideoId = excludeVideoId,
+      maxItems = maxItems,
+      maxConsecutiveSameChannel = 1,
+      maxPerChannel = 2,
+      rotateSeed = page,
+    )
+    if (mixed.isNotEmpty()) {
+      putCached(cacheKey, mixed)
+      Result.success(mixed)
+    } else {
+      Result.failure(IllegalStateException("Empty diverse feed"))
     }
   }
 
