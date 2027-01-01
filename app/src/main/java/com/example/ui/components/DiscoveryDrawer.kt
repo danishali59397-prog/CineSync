@@ -92,7 +92,9 @@ import com.example.player.SyncedWebPageHost
 import com.example.player.WebPageHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val DrawerBg = Color(0xE80C111C)
 private val HandleBg = Color(0xCC131926)
@@ -104,11 +106,8 @@ private val TextPrimary = Color(0xFFF3F6FC)
 private val TextMuted = Color(0xFF94A3B8)
 private val EmeraldBadge = Color(0xFF10B981)
 
-private val QuickWebMovieSites = listOf(
-  "HDHub4u" to "https://hdhub4u.gs/",
-  "HDPlay4u" to "https://hdplay4u.org/",
-  "PRMovies" to "https://prmovies.delivery/",
-)
+private const val DEFAULT_WEB_HOME_URL = "https://www.google.com"
+private const val DEFAULT_WEB_HOME_TITLE = "Google"
 
 private enum class DiscoveryTab(val label: String) {
   FOR_YOU("For You"),
@@ -274,12 +273,14 @@ private fun DiscoveryDrawerContent(
   var autocompleteSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
   var autocompleteJob by remember { mutableStateOf<Job?>(null) }
 
+  val categoryCache = remember { mutableStateMapOf<String, List<YouTubeVideoItem>>() }
   var videos by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
   var currentPage by remember { mutableIntStateOf(0) }
   var isLoading by remember { mutableStateOf(false) }
   var isLoadingMore by remember { mutableStateOf(false) }
   var errorText by remember { mutableStateOf<String?>(null) }
   var fetchJob by remember { mutableStateOf<Job?>(null) }
+  var activeRequestToken by remember { mutableIntStateOf(0) }
   var endReached by remember { mutableStateOf(false) }
 
   val smartLink by remember(searchDraft.text) {
@@ -287,43 +288,90 @@ private fun DiscoveryDrawerContent(
   }
 
   fun loadVideos(reset: Boolean, pageToLoad: Int = 0, forceRefresh: Boolean = false) {
+    val isCategoryFetch = activeSearchQuery.isBlank()
+    val categoryKey = if (selectedCategory == "All" && currentVideoId.isNotBlank()) {
+      "All:$currentVideoId"
+    } else {
+      selectedCategory
+    }
+
     if (reset) {
       fetchJob?.cancel()
+      if (!forceRefresh && isCategoryFetch && pageToLoad == 0) {
+        val cached = categoryCache[categoryKey] ?: client.getCachedCategory(selectedCategory)
+        if (!cached.isNullOrEmpty()) {
+          categoryCache[categoryKey] = cached
+          videos = cached
+          currentPage = 0
+          endReached = false
+          isLoading = false
+          isLoadingMore = false
+          errorText = null
+          return
+        }
+      }
       isLoading = true
       isLoadingMore = false
       errorText = null
       endReached = false
-      if (forceRefresh) client.clearCache()
+      if (forceRefresh) {
+        categoryCache.remove(categoryKey)
+        client.clearCache()
+      }
     } else {
       if (isLoading || isLoadingMore || endReached) return
       isLoadingMore = true
     }
 
+    val token = activeRequestToken + 1
+    activeRequestToken = token
+    val capturedCategoryKey = categoryKey
+    val capturedCategory = selectedCategory
+    val capturedQuery = activeSearchQuery
+
     fetchJob = scope.launch {
-      val result = when {
-        activeSearchQuery.isNotBlank() -> client.fetchSearch(activeSearchQuery, pageToLoad)
-        selectedCategory == "All" && currentVideoId.isNotBlank() ->
-          client.fetchRelated(currentVideoId, currentMediaTitle, pageToLoad)
-        else -> client.fetchCategory(selectedCategory, pageToLoad)
+      val timedResult = withTimeoutOrNull(6_000L) {
+        when {
+          capturedQuery.isNotBlank() -> client.fetchSearch(capturedQuery, pageToLoad)
+          capturedCategory == "All" && currentVideoId.isNotBlank() ->
+            client.fetchRelated(currentVideoId, currentMediaTitle, pageToLoad)
+          else -> client.fetchCategory(capturedCategory, pageToLoad)
+        }
       }
-      result.onSuccess { fetched ->
+      if (token != activeRequestToken) return@launch
+
+      if (timedResult == null) {
         if (reset) {
-          videos = fetched
-          currentPage = pageToLoad
-          endReached = fetched.isEmpty()
-        } else {
-          val existingIds = videos.mapTo(HashSet()) { it.videoId }
-          val uniqueNew = fetched.filter { existingIds.add(it.videoId) }
-          if (uniqueNew.isEmpty()) {
-            endReached = true
-          } else {
-            videos = videos + uniqueNew
+          videos = emptyList()
+          errorText = "Took too long. Tap to retry."
+        }
+      } else {
+        timedResult.onSuccess { fetched ->
+          if (reset) {
+            videos = fetched
             currentPage = pageToLoad
+            endReached = fetched.isEmpty()
+            if (fetched.isNotEmpty() && capturedQuery.isBlank() && pageToLoad == 0) {
+              categoryCache[capturedCategoryKey] = fetched
+            }
+            errorText = if (fetched.isEmpty()) "No videos found. Tap to retry." else null
+          } else {
+            val existingIds = videos.mapTo(HashSet()) { it.videoId }
+            val uniqueNew = fetched.filter { existingIds.add(it.videoId) }
+            if (uniqueNew.isEmpty()) {
+              endReached = true
+            } else {
+              videos = videos + uniqueNew
+              currentPage = pageToLoad
+            }
+            errorText = null
+          }
+        }.onFailure {
+          if (reset) {
+            videos = emptyList()
+            errorText = "Could not load videos. Tap to retry."
           }
         }
-        errorText = null
-      }.onFailure { err ->
-        if (reset) errorText = err.message?.ifBlank { "Couldn't load suggestions" } ?: "Couldn't load suggestions"
       }
       isLoading = false
       isLoadingMore = false
@@ -795,13 +843,17 @@ private fun ForYouTabContent(
               .clickable(onClick = onRefresh)
               .padding(horizontal = 16.dp, vertical = 8.dp),
           ) {
-            Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("Tap to retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
           }
         }
       }
       videos.isEmpty() -> {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          Text("No videos found. Try another search.", color = TextMuted, fontSize = 12.5.sp)
+        Column(
+          modifier = Modifier.fillMaxSize().clickable(onClick = onRefresh),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Text("No videos found. Tap to retry.", color = TextMuted, fontSize = 12.5.sp)
         }
       }
       else -> {
@@ -1085,12 +1137,11 @@ private fun WebMovieBrowserTab(
   modifier: Modifier = Modifier,
 ) {
   val handle = remember { WebPageHandle() }
-  var currentUrl by rememberSaveable { mutableStateOf(QuickWebMovieSites.first().second) }
-  var currentTitle by rememberSaveable { mutableStateOf(QuickWebMovieSites.first().first) }
+  var currentUrl by rememberSaveable { mutableStateOf(DEFAULT_WEB_HOME_URL) }
+  var currentTitle by rememberSaveable { mutableStateOf(DEFAULT_WEB_HOME_TITLE) }
   var urlDraft by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-    mutableStateOf(TextFieldValue(QuickWebMovieSites.first().second))
+    mutableStateOf(TextFieldValue(DEFAULT_WEB_HOME_URL))
   }
-  var blockedAdsCount by remember { mutableIntStateOf(0) }
   var detectedStreamUrl by remember { mutableStateOf("") }
 
   fun navigateTo(raw: String) {
@@ -1103,14 +1154,21 @@ private fun WebMovieBrowserTab(
   }
 
   Column(modifier = modifier.fillMaxWidth()) {
-    // Browser nav + URL bar
+    // Minimal single-row Google-style bar: Back, Forward, URL/Search, Reload, Sync Page
     Row(
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 4.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-      IconButton(onClick = { handle.goBack() }) {
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+          .size(34.dp)
+          .clip(CircleShape)
+          .clickable { handle.goBack() },
+      ) {
         Icon(
           Icons.AutoMirrored.Filled.ArrowBack,
           contentDescription = "Browser back",
@@ -1118,7 +1176,13 @@ private fun WebMovieBrowserTab(
           modifier = Modifier.size(18.dp),
         )
       }
-      IconButton(onClick = { handle.goForward() }) {
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+          .size(34.dp)
+          .clip(CircleShape)
+          .clickable { handle.goForward() },
+      ) {
         Icon(
           Icons.AutoMirrored.Filled.ArrowForward,
           contentDescription = "Browser forward",
@@ -1129,13 +1193,22 @@ private fun WebMovieBrowserTab(
       Box(
         modifier = Modifier
           .weight(1f)
-          .height(38.dp)
-          .clip(RoundedCornerShape(10.dp))
+          .height(36.dp)
+          .clip(RoundedCornerShape(18.dp))
           .background(CardBg)
-          .border(0.7.dp, IndigoBorder, RoundedCornerShape(10.dp))
+          .border(0.7.dp, IndigoBorder, RoundedCornerShape(18.dp))
           .padding(horizontal = 10.dp),
         contentAlignment = Alignment.CenterStart,
       ) {
+        if (urlDraft.text.isEmpty()) {
+          Text(
+            text = "Search Google or enter URL",
+            color = TextMuted,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
         BasicTextField(
           value = urlDraft,
           onValueChange = { urlDraft = it },
@@ -1147,7 +1220,13 @@ private fun WebMovieBrowserTab(
           modifier = Modifier.fillMaxWidth(),
         )
       }
-      IconButton(onClick = { handle.reload() }) {
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+          .size(34.dp)
+          .clip(CircleShape)
+          .clickable { handle.reload() },
+      ) {
         Icon(
           Icons.Filled.Refresh,
           contentDescription = "Reload browser",
@@ -1155,111 +1234,48 @@ private fun WebMovieBrowserTab(
           modifier = Modifier.size(18.dp),
         )
       }
-    }
-
-    // Quick movie-site chips + ad-block counter
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 8.dp, vertical = 2.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      LazyRow(
-        modifier = Modifier.weight(1f),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        itemsIndexed(
-          items = QuickWebMovieSites,
-          key = { idx, pair -> "site_${idx}_${pair.first}" },
-        ) { _, (label, siteUrl) ->
-          Box(
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .clip(RoundedCornerShape(12.dp))
-              .background(CardBg)
-              .border(0.6.dp, IndigoBorder, RoundedCornerShape(12.dp))
-              .clickable { navigateTo(siteUrl) }
-              .padding(horizontal = 10.dp, vertical = 5.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(label, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-          }
-        }
-      }
-      Row(
-        modifier = Modifier
-          .clip(RoundedCornerShape(10.dp))
-          .background(EmeraldBadge.copy(alpha = 0.18f))
-          .padding(horizontal = 7.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(
-          Icons.Filled.Shield,
-          contentDescription = "Ads blocked",
-          tint = EmeraldBadge,
-          modifier = Modifier.size(12.dp),
-        )
-        Spacer(Modifier.width(3.dp))
-        Text(
-          text = "$blockedAdsCount",
-          color = EmeraldBadge,
-          fontSize = 10.5.sp,
-          fontWeight = FontWeight.Bold,
-        )
-      }
-    }
-
-    // Action bar: Play Stream on Both / Sync Page
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 8.dp, vertical = 4.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      if (detectedStreamUrl.isNotBlank()) {
-        Box(
-          modifier = Modifier
-            .weight(1f)
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(10.dp))
-            .background(EmeraldBadge)
-            .clickable {
-              onPlayDirectStream(
-                detectedStreamUrl,
-                currentTitle.ifBlank { "Web Stream" },
-              )
-            }
-            .padding(vertical = 8.dp)
-            .testTag("web_tab_play_stream_btn"),
-          contentAlignment = Alignment.Center,
-        ) {
-          Text(
-            text = "⚡ Play Stream on Both",
-            color = Color.White,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
       Box(
         modifier = Modifier
-          .weight(1f)
-          .minimumInteractiveComponentSize()
+          .height(34.dp)
           .clip(RoundedCornerShape(10.dp))
           .background(IndigoAccent)
           .clickable {
             val targetUrl = handle.currentUrl().ifBlank { currentUrl }
             onSyncWebPage(targetUrl, currentTitle.ifBlank { "Shared Web Page" })
           }
-          .padding(vertical = 8.dp)
+          .padding(horizontal = 9.dp)
           .testTag("web_tab_sync_page_btn"),
         contentAlignment = Alignment.Center,
       ) {
         Text(
-          text = "🎬 Sync Page",
+          text = "🎬 Sync",
+          color = Color.White,
+          fontSize = 11.sp,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+        )
+      }
+    }
+
+    if (detectedStreamUrl.isNotBlank()) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 8.dp, vertical = 3.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(EmeraldBadge)
+          .clickable {
+            onPlayDirectStream(
+              detectedStreamUrl,
+              currentTitle.ifBlank { "Web Stream" },
+            )
+          }
+          .padding(vertical = 7.dp)
+          .testTag("web_tab_play_stream_btn"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Text(
+          text = "⚡ Play Stream on Both",
           color = Color.White,
           fontSize = 11.5.sp,
           fontWeight = FontWeight.Bold,
@@ -1269,7 +1285,7 @@ private fun WebMovieBrowserTab(
       }
     }
 
-    // Embedded lightweight movie browser (touch pass-through for verification checkboxes)
+    // Full-height Google / website WebView
     SyncedWebPageHost(
       url = currentUrl,
       handle = handle,
@@ -1284,13 +1300,9 @@ private fun WebMovieBrowserTab(
       onDirectStreamDetected = { streamUrl ->
         detectedStreamUrl = streamUrl
       },
-      onAdBlocked = {
-        blockedAdsCount += 1
-      },
       modifier = Modifier
         .weight(1f)
-        .fillMaxWidth()
-        .padding(top = 2.dp),
+        .fillMaxWidth(),
     )
   }
 }

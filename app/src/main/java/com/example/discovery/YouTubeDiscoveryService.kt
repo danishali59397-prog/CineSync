@@ -18,14 +18,37 @@ object YouTubeDiscoveryService {
 
   private val client: OkHttpClient by lazy {
     OkHttpClient.Builder()
-      .connectTimeout(8, TimeUnit.SECONDS)
-      .readTimeout(8, TimeUnit.SECONDS)
-      .writeTimeout(8, TimeUnit.SECONDS)
+      .connectTimeout(5, TimeUnit.SECONDS)
+      .readTimeout(6, TimeUnit.SECONDS)
+      .writeTimeout(6, TimeUnit.SECONDS)
       .followRedirects(true)
       .build()
   }
 
   private val relatedCache = ConcurrentHashMap<String, List<YouTubeVideoItem>>()
+  private val categoryCache = ConcurrentHashMap<String, List<YouTubeVideoItem>>()
+
+  fun getCachedCategory(category: String): List<YouTubeVideoItem>? =
+    categoryCache[category.trim()]?.takeIf { it.isNotEmpty() }
+
+  fun categoryQueryFor(category: String): String = when (category.trim()) {
+    "Movies" -> "full movie hindi dubbed"
+    "Songs" -> "latest hindi songs"
+    "Cartoons" -> "doraemon hindi episode"
+    "Comedy" -> "hindi comedy scene"
+    "Lofi" -> "lofi chill beats hindi"
+    "Trending" -> "trending songs videos"
+    else -> "latest trending videos"
+  }
+
+  suspend fun fetchCategory(category: String, maxItems: Int = 18): Result<List<YouTubeVideoItem>> {
+    val key = category.trim()
+    getCachedCategory(key)?.let { return Result.success(it) }
+    val query = categoryQueryFor(key)
+    return searchVideos(query, maxItems = maxItems).onSuccess { list ->
+      if (list.isNotEmpty()) categoryCache[key] = list
+    }
+  }
 
   suspend fun fetchAutocomplete(query: String, maxItems: Int = 5): List<String> =
     withContext(Dispatchers.IO) {
@@ -43,7 +66,7 @@ object YouTubeDiscoveryService {
         val clean = query.trim()
         if (clean.isEmpty()) return@runCatching emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val url = "https://www.youtube.com/results?search_query=$encoded&sp=EgIQAQ%253D%253D"
+        val url = "https://www.youtube.com/results?search_query=$encoded&hl=en"
         val html = executeGetOrThrow(url)
         YouTubeDiscoveryParser.parseSearchResultsHtml(html, maxItems = maxItems)
       }
@@ -84,7 +107,7 @@ object YouTubeDiscoveryService {
           ?: "trending music movies"
         val encoded = URLEncoder.encode(query, "UTF-8")
         val html = executeGetOrThrow(
-          "https://www.youtube.com/results?search_query=$encoded&sp=EgIQAQ%253D%253D",
+          "https://www.youtube.com/results?search_query=$encoded&hl=en",
         )
         YouTubeDiscoveryParser.parseSearchResultsHtml(html, maxItems = maxItems)
           .filterNot { it.videoId == cleanId }

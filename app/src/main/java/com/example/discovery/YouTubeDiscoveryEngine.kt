@@ -307,8 +307,8 @@ object WebMovieAdBlocker {
 
 class YouTubeDiscoveryClient(
   private val httpClient: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(8, TimeUnit.SECONDS)
-    .readTimeout(8, TimeUnit.SECONDS)
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(6, TimeUnit.SECONDS)
     .followRedirects(true)
     .build(),
 ) {
@@ -394,17 +394,24 @@ class YouTubeDiscoveryClient(
       .onSuccess { if (it.isNotEmpty()) putCached(cacheKey, it) }
   }
 
+  fun getCachedCategory(category: String): List<YouTubeVideoItem>? =
+    getCached("cat:${category.lowercase(Locale.US)}:0")
+
   suspend fun fetchCategory(category: String, page: Int = 0): Result<List<YouTubeVideoItem>> {
+    val cacheKey = "cat:${category.lowercase(Locale.US)}:$page"
+    getCached(cacheKey)?.let { return Result.success(it) }
     val baseQuery = when (category) {
-      "Movies" -> "full movies official hindi english"
-      "Songs" -> "latest hit songs official music video"
-      "Cartoons" -> "classic cartoons animated episodes"
-      "Comedy" -> "best stand up comedy funny clips"
-      "Lofi" -> "lofi hip hop chill beats mix"
-      "Trending" -> "trending music movies videos today"
-      else -> "trending songs movies entertainment"
+      "Movies" -> "full movie hindi dubbed"
+      "Songs" -> "latest hindi songs"
+      "Cartoons" -> "doraemon hindi episode"
+      "Comedy" -> "hindi comedy scene"
+      "Lofi" -> "lofi chill beats hindi"
+      "Trending" -> "trending songs videos"
+      else -> "latest trending videos"
     }
-    return fetchSearch(baseQuery, page)
+    return fetchSearch(baseQuery, page).onSuccess { items ->
+      if (items.isNotEmpty()) putCached(cacheKey, items)
+    }
   }
 
   fun clearCache() {

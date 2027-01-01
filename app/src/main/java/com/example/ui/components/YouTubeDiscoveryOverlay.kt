@@ -268,7 +268,11 @@ private fun DiscoveryPanelContent(
 
   val maxForYouItems = 60
 
-  fun runSearch(rawQuery: String) {
+  val categoryCache = remember { androidx.compose.runtime.mutableStateMapOf<String, List<YouTubeVideoItem>>() }
+  var selectedCategory by rememberSaveable { mutableStateOf("All") }
+  var activeRequestToken by remember { mutableIntStateOf(0) }
+
+  fun runSearch(rawQuery: String, cacheCategoryKey: String? = null) {
     val q = rawQuery.trim()
     if (q.isEmpty()) {
       activeSearchQuery = ""
@@ -281,18 +285,50 @@ private fun DiscoveryPanelContent(
     showSuggestions = false
     activeTab = 0
     activeSearchQuery = q
+
+    if (cacheCategoryKey != null) {
+      val cached = categoryCache[cacheCategoryKey] ?: YouTubeDiscoveryService.getCachedCategory(cacheCategoryKey)
+      if (!cached.isNullOrEmpty()) {
+        categoryCache[cacheCategoryKey] = cached
+        videoItems = cached
+        isLoading = false
+        isLoadingMore = false
+        loadMoreFailed = false
+        errorText = null
+        return
+      }
+    }
+
     isLoading = true
     isLoadingMore = false
     loadMoreFailed = false
     errorText = null
+    val token = activeRequestToken + 1
+    activeRequestToken = token
     searchJob = scope.launch {
-      val result = YouTubeDiscoveryService.searchVideos(q)
+      val result = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+        if (cacheCategoryKey != null) {
+          YouTubeDiscoveryService.fetchCategory(cacheCategoryKey)
+        } else {
+          YouTubeDiscoveryService.searchVideos(q)
+        }
+      }
+      if (token != activeRequestToken) return@launch
       isLoading = false
-      result.onSuccess { list ->
-        videoItems = list
-        if (list.isEmpty()) errorText = "No videos found for \"$q\""
-      }.onFailure {
-        errorText = "Network error. Tap Retry."
+      if (result == null) {
+        videoItems = emptyList()
+        errorText = "Took too long. Tap to retry."
+      } else {
+        result.onSuccess { list ->
+          videoItems = list
+          if (cacheCategoryKey != null && list.isNotEmpty()) {
+            categoryCache[cacheCategoryKey] = list
+          }
+          if (list.isEmpty()) errorText = "No videos found. Tap to retry."
+        }.onFailure {
+          videoItems = emptyList()
+          errorText = "Network error. Tap to retry."
+        }
       }
     }
   }
@@ -660,7 +696,6 @@ private fun DiscoveryPanelContent(
     // Visible Category Filter Chips Row directly below tabs
     if (activeTab == 0) {
       val categories = remember { listOf("All", "Movies", "Songs", "Cartoons", "Comedy", "Lofi", "Trending") }
-      var selectedCategory by rememberSaveable { mutableStateOf("All") }
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -679,18 +714,18 @@ private fun DiscoveryPanelContent(
               scope.launch { listState.animateScrollToItem(0) }
               if (cat == "All") {
                 activeSearchQuery = ""
-                loadForYouBatch(resetList = true, advancePage = true)
+                val cachedAll = categoryCache["All"]
+                if (!cachedAll.isNullOrEmpty()) {
+                  videoItems = cachedAll
+                  isLoading = false
+                  errorText = null
+                } else {
+                  loadForYouBatch(resetList = true, advancePage = true)
+                }
               } else {
                 runSearch(
-                  when (cat) {
-                    "Movies" -> "full hindi bollywood movie"
-                    "Songs" -> "latest hit songs video"
-                    "Cartoons" -> "classic cartoons full episodes"
-                    "Comedy" -> "best comedy scenes clips"
-                    "Lofi" -> "lofi chill beats music"
-                    "Trending" -> "trending music movies"
-                    else -> cat
-                  },
+                  rawQuery = YouTubeDiscoveryService.categoryQueryFor(cat),
+                  cacheCategoryKey = cat,
                 )
               }
             },
@@ -734,7 +769,7 @@ private fun DiscoveryPanelContent(
               ) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("Tap to retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
               }
             }
           }
