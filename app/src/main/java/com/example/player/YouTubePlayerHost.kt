@@ -1,6 +1,7 @@
 package com.example.player
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
@@ -93,6 +94,55 @@ object YouTubeSeekMath {
   }
 }
 
+/**
+ * Per-device YouTube IFrame playback quality hint presets.
+ * Keys match the YouTube IFrame Player API values.
+ */
+enum class YouTubePlaybackQuality(
+  val key: String,
+  val label: String,
+  val pillLabel: String,
+  val hint: String,
+) {
+  AUTO(key = "default", label = "Auto", pillLabel = "Auto", hint = "Adaptive"),
+  P360(key = "medium", label = "360p", pillLabel = "360p", hint = "Slow net / songs"),
+  P480(key = "large", label = "480p", pillLabel = "480p", hint = "Balanced"),
+  P720(key = "hd720", label = "720p", pillLabel = "HD", hint = "Clear HD"),
+  P1080(key = "hd1080", label = "1080p", pillLabel = "1080p", hint = "Full HD");
+
+  companion object {
+    fun fromKey(raw: String?): YouTubePlaybackQuality {
+      val clean = raw?.trim()?.lowercase().orEmpty()
+      return entries.firstOrNull { it.key == clean } ?: AUTO
+    }
+
+    fun buildSetQualityJs(quality: YouTubePlaybackQuality): String = "csSetQuality('${quality.key}')"
+  }
+}
+
+/** Local-only SharedPreferences store for preferred YouTube quality (never synced). */
+object YouTubeQualityPrefs {
+  const val PREFS_NAME = "cinesync_prefs"
+  const val KEY_PREFERRED_YT_QUALITY = "preferred_yt_quality"
+
+  fun load(context: Context): YouTubePlaybackQuality {
+    val raw = runCatching {
+      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(KEY_PREFERRED_YT_QUALITY, YouTubePlaybackQuality.AUTO.key)
+    }.getOrNull()
+    return YouTubePlaybackQuality.fromKey(raw)
+  }
+
+  fun save(context: Context, quality: YouTubePlaybackQuality) {
+    runCatching {
+      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_PREFERRED_YT_QUALITY, quality.key)
+        .apply()
+    }
+  }
+}
+
 class YouTubeBridge(
   private val onReady: () -> Unit,
   private val onState: (stateCode: Int, posMs: Long, durationMs: Long) -> Unit,
@@ -127,6 +177,17 @@ class YouTubePlayerHandle {
   internal var lastKnownPosMs: Long = 0L
   internal var lastShouldPlay: Boolean = false
   @Volatile internal var knownDurationMs: Long = 0L
+  @Volatile internal var preferredQualityKey: String = YouTubePlaybackQuality.AUTO.key
+
+  fun setPlaybackQuality(quality: YouTubePlaybackQuality) {
+    preferredQualityKey = quality.key
+    val js = YouTubePlaybackQuality.buildSetQualityJs(quality)
+    webView?.post { webView?.evaluateJavascript(js, null) }
+  }
+
+  fun setPlaybackQuality(rawKey: String) {
+    setPlaybackQuality(YouTubePlaybackQuality.fromKey(rawKey))
+  }
 
   fun play() {
     lastShouldPlay = true
@@ -197,6 +258,7 @@ fun YouTubePlayerHost(
   videoId: String,
   handle: YouTubePlayerHandle,
   inPipMode: Boolean = false,
+  initialQuality: YouTubePlaybackQuality = YouTubePlaybackQuality.AUTO,
   onReady: () -> Unit,
   onStateChanged: (stateCode: Int, isPlaying: Boolean, isBuffering: Boolean, posMs: Long, durationMs: Long) -> Unit,
   onError: (Int) -> Unit,
@@ -214,8 +276,12 @@ fun YouTubePlayerHost(
 
   // Track the exact initial videoId baked into HTML so loadDataWithBaseURL runs EXACTLY ONCE
   val initialVideoId = remember { safeId }
+  val initialQualityKey = remember {
+    handle.preferredQualityKey = initialQuality.key
+    initialQuality.key
+  }
   val html = remember {
-    buildYouTubeEmbedHtml(initialVideoId)
+    buildYouTubeEmbedHtml(initialVideoId, initialQualityKey)
   }
 
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -342,8 +408,12 @@ fun YouTubePlayerHost(
   }
 }
 
-internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
+internal fun buildYouTubeEmbedHtml(
+  initialVideoId: String,
+  initialQualityKey: String = YouTubePlaybackQuality.AUTO.key,
+): String {
   val safeInitialId = YouTubeUrlParser.extractVideoId(initialVideoId).orEmpty()
+  val safeQualityKey = YouTubePlaybackQuality.fromKey(initialQualityKey).key
   val initialIframeSrc = if (safeInitialId.isNotEmpty()) {
     YouTubeEmbedConfig.buildEmbedUrl(safeInitialId, useNocookie = false, startSeconds = 0.0, autoplay = false)
   } else {
@@ -380,6 +450,7 @@ internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
         var pendingStartSec = 0;
         var pendingShouldPlay = false;
         var currentUseNocookie = false;
+        var preferredQuality = '$safeQualityKey';
         var pollTimer = null;
         var seekVerifyTimer = null;
         var APP_ORIGIN = '$origin';
@@ -441,6 +512,7 @@ internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
                 onReady: function() {
                   playerReady = true;
                   try {
+                    applyQualityHint(preferredQuality);
                     if (pendingStartSec > 0) {
                       syncSeek(pendingStartSec, pendingShouldPlay);
                     } else if (pendingShouldPlay && player.playVideo) {
@@ -454,6 +526,10 @@ internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
                 onStateChange: function(e) {
                   if (e.data === 1) {
                     startPollLoop();
+                    applyQualityHint(preferredQuality);
+                  } else if (e.data === 3) {
+                    csStopPoll();
+                    applyQualityHint(preferredQuality);
                   } else {
                     csStopPoll();
                   }
@@ -585,6 +661,26 @@ internal fun buildYouTubeEmbedHtml(initialVideoId: String): String {
               startPollLoop();
             }
           } catch (_) {}
+        }
+
+        function applyQualityHint(q) {
+          try {
+            var target = (typeof q === 'string' && q.length > 0) ? q : preferredQuality;
+            if (!target || !player) return;
+            if (player.setPlaybackQuality) {
+              player.setPlaybackQuality(target);
+            }
+            if (player.setPlaybackQualityRange) {
+              player.setPlaybackQualityRange(target, target);
+            }
+          } catch (_) {}
+        }
+
+        function csSetQuality(q) {
+          preferredQuality = (typeof q === 'string' && q.length > 0) ? q : 'default';
+          if (playerReady && player) {
+            applyQualityHint(preferredQuality);
+          }
         }
 
         function csStopPoll() {

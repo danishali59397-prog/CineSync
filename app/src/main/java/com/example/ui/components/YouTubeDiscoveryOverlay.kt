@@ -332,6 +332,7 @@ private fun DiscoveryPanelContent(
   var videoItems by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
   var isLoading by remember { mutableStateOf(false) }
   var isLoadingMore by remember { mutableStateOf(false) }
+  var hasMorePages by remember { mutableStateOf(true) }
   var loadMoreFailed by remember { mutableStateOf(false) }
   var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -413,11 +414,12 @@ private fun DiscoveryPanelContent(
 
   fun loadForYouBatch(resetList: Boolean, advancePage: Boolean) {
     if (activeSearchQuery.isNotBlank()) return
-    if (!resetList && (isLoading || isLoadingMore || videoItems.size >= maxForYouItems)) return
+    if (!resetList && (isLoading || isLoadingMore || !hasMorePages || videoItems.size >= maxForYouItems)) return
     searchJob?.cancel()
     if (resetList) {
       isLoading = true
       isLoadingMore = false
+      hasMorePages = true
       loadMoreFailed = false
       errorText = null
     } else {
@@ -426,65 +428,106 @@ private fun DiscoveryPanelContent(
     }
     val targetPage = if (advancePage) forYouPageIndex + 1 else forYouPageIndex
     forYouPageIndex = targetPage
+    val token = activeRequestToken + 1
+    activeRequestToken = token
+    val capturedVideoId = currentVideoId
+    val capturedTitle = currentVideoTitle
     searchJob = scope.launch {
-      if (resetList) {
-        launch {
-          refreshRotation.snapTo(0f)
-          refreshRotation.animateTo(
-            targetValue = 360f,
-            animationSpec = tween(durationMillis = 520, easing = LinearEasing),
+      try {
+        if (resetList) {
+          launch {
+            refreshRotation.snapTo(0f)
+            refreshRotation.animateTo(
+              targetValue = 360f,
+              animationSpec = tween(durationMillis = 520, easing = LinearEasing),
+            )
+          }
+        }
+        val timedResult = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+          YouTubeDiscoveryService.fetchVariedForYouBatch(
+            videoId = capturedVideoId,
+            currentTitle = capturedTitle,
+            pageIndex = targetPage,
+            maxItems = 20,
           )
         }
-      }
-      val result = YouTubeDiscoveryService.fetchVariedForYouBatch(
-        videoId = currentVideoId,
-        currentTitle = currentVideoTitle,
-        pageIndex = targetPage,
-        maxItems = 20,
-      )
-      isLoading = false
-      isLoadingMore = false
-      result.onSuccess { rawList ->
-        val filtered = com.example.discovery.SongTitleDeduplicator.filterCandidates(
-          candidates = rawList,
-          currentVideoId = currentVideoId,
-          currentTitle = currentVideoTitle,
-          seenVideoIds = seenForYouIds,
-          seenNormalizedTitles = seenForYouTitles,
-        )
-        if (resetList) {
-          videoItems = filtered.take(maxForYouItems)
-          if (videoItems.isEmpty()) {
-            // Try one automatic fallback query page when strict filter empties the first batch
-            val fallback = YouTubeDiscoveryService.fetchVariedForYouBatch(
-              videoId = currentVideoId,
-              currentTitle = currentVideoTitle,
-              pageIndex = targetPage + 1,
-              maxItems = 20,
-            ).getOrDefault(emptyList())
-            val fallbackFiltered = com.example.discovery.SongTitleDeduplicator.filterCandidates(
-              candidates = fallback,
-              currentVideoId = currentVideoId,
-              currentTitle = currentVideoTitle,
-              seenVideoIds = seenForYouIds,
-              seenNormalizedTitles = seenForYouTitles,
-            )
-            forYouPageIndex = targetPage + 1
-            videoItems = fallbackFiltered.take(maxForYouItems)
-          }
-          if (videoItems.isEmpty()) errorText = "No fresh suggestions right now. Tap ↻."
-        } else {
-          if (filtered.isNotEmpty()) {
-            videoItems = (videoItems + filtered).take(maxForYouItems)
+        if (token != activeRequestToken) return@launch
+
+        if (timedResult == null) {
+          if (resetList) {
+            videoItems = emptyList()
+            hasMorePages = false
+            errorText = "Took too long. Tap to retry."
           } else {
+            hasMorePages = false
+            loadMoreFailed = true
+          }
+          return@launch
+        }
+
+        timedResult.onSuccess { rawList ->
+          val filtered = com.example.discovery.SongTitleDeduplicator.filterCandidates(
+            candidates = rawList,
+            currentVideoId = capturedVideoId,
+            currentTitle = capturedTitle,
+            seenVideoIds = seenForYouIds,
+            seenNormalizedTitles = seenForYouTitles,
+          )
+          if (resetList) {
+            videoItems = filtered.take(maxForYouItems)
+            if (videoItems.isEmpty()) {
+              // One bounded fallback page when strict filter empties the first batch
+              val fallback = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                YouTubeDiscoveryService.fetchVariedForYouBatch(
+                  videoId = capturedVideoId,
+                  currentTitle = capturedTitle,
+                  pageIndex = targetPage + 1,
+                  maxItems = 20,
+                )
+              }?.getOrDefault(emptyList()).orEmpty()
+              if (token != activeRequestToken) return@launch
+              val fallbackFiltered = com.example.discovery.SongTitleDeduplicator.filterCandidates(
+                candidates = fallback,
+                currentVideoId = capturedVideoId,
+                currentTitle = capturedTitle,
+                seenVideoIds = seenForYouIds,
+                seenNormalizedTitles = seenForYouTitles,
+              )
+              forYouPageIndex = targetPage + 1
+              videoItems = fallbackFiltered.take(maxForYouItems)
+            }
+            if (videoItems.isNotEmpty()) {
+              categoryCache["All"] = videoItems
+              hasMorePages = true
+              errorText = null
+            } else {
+              hasMorePages = false
+              errorText = "No fresh suggestions right now. Tap ↻."
+            }
+          } else {
+            val existingIds = videoItems.mapTo(HashSet()) { it.videoId }
+            val uniqueNew = filtered.filter { existingIds.add(it.videoId) }
+            if (uniqueNew.isNotEmpty()) {
+              videoItems = (videoItems + uniqueNew).take(maxForYouItems)
+              if (videoItems.size >= maxForYouItems) hasMorePages = false
+            } else {
+              hasMorePages = false
+              loadMoreFailed = true
+            }
+          }
+        }.onFailure {
+          if (resetList) {
+            hasMorePages = false
+            errorText = "Could not load suggestions. Tap Retry."
+          } else {
+            hasMorePages = false
             loadMoreFailed = true
           }
         }
-      }.onFailure {
-        if (resetList) {
-          errorText = "Could not load suggestions. Tap Retry."
-        } else {
-          loadMoreFailed = true
+      } finally {
+        if (token == activeRequestToken) {
+          isLoading = false
+          isLoadingMore = false
         }
       }
     }
@@ -507,7 +550,7 @@ private fun DiscoveryPanelContent(
   }
 
   // Auto-load next filtered batch when scrolling near the bottom of For You
-  LaunchedEffect(listState, activeTab, activeSearchQuery) {
+  LaunchedEffect(listState, activeTab, activeSearchQuery, hasMorePages, isLoading, isLoadingMore, loadMoreFailed) {
     snapshotFlow {
       val info = listState.layoutInfo
       val total = info.totalItemsCount
@@ -515,7 +558,7 @@ private fun DiscoveryPanelContent(
       total > 0 && lastVisible >= total - 3
     }.collect { nearBottom ->
       if (nearBottom && activeTab == 0 && activeSearchQuery.isBlank() &&
-        !isLoading && !isLoadingMore && !loadMoreFailed && videoItems.size < maxForYouItems
+        hasMorePages && !isLoading && !isLoadingMore && !loadMoreFailed && videoItems.size < maxForYouItems
       ) {
         loadForYouBatch(resetList = false, advancePage = true)
       }
@@ -847,6 +890,10 @@ private fun DiscoveryPanelContent(
             label = cat,
             selected = isSelected,
             onClick = {
+              searchJob?.cancel()
+              isLoadingMore = false
+              loadMoreFailed = false
+              hasMorePages = true
               selectedCategory = cat
               scope.launch { listState.animateScrollToItem(0) }
               if (cat == "All") {
@@ -857,7 +904,7 @@ private fun DiscoveryPanelContent(
                   isLoading = false
                   errorText = null
                 } else {
-                  loadForYouBatch(resetList = true, advancePage = true)
+                  loadForYouBatch(resetList = true, advancePage = false)
                 }
               } else {
                 runSearch(
@@ -931,7 +978,7 @@ private fun DiscoveryPanelContent(
                 onAdd = { onAddToQueue(item) },
               )
             }
-            if (activeSearchQuery.isBlank() && videoItems.size < maxForYouItems) {
+            if (activeSearchQuery.isBlank() && hasMorePages && videoItems.size < maxForYouItems && (isLoadingMore || loadMoreFailed)) {
               item(key = "for_you_footer") {
                 Box(
                   modifier = Modifier

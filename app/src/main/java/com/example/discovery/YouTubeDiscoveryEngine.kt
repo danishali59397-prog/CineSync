@@ -309,18 +309,10 @@ object WebMovieAdBlocker {
 }
 
 class YouTubeDiscoveryClient(
-  private val httpClient: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(5, TimeUnit.SECONDS)
-    .readTimeout(6, TimeUnit.SECONDS)
-    .followRedirects(true)
-    .build(),
+  private val httpClient: OkHttpClient = sharedHttpClient,
 ) {
-  private val cacheLock = Any()
-  private val videoListCache = object : LinkedHashMap<String, List<YouTubeVideoItem>>(24, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<YouTubeVideoItem>>?): Boolean {
-      return size > MAX_CACHE_ENTRIES
-    }
-  }
+  private val cacheLock get() = sharedCacheLock
+  private val videoListCache get() = sharedVideoListCache
 
   suspend fun fetchAutocomplete(query: String): List<String> = withContext(Dispatchers.IO) {
     val trimmed = query.trim()
@@ -398,35 +390,48 @@ class YouTubeDiscoveryClient(
   }
 
   fun getCachedCategory(category: String): List<YouTubeVideoItem>? =
-    getCached("cat:${category.lowercase(Locale.US)}:0")
+    synchronized(sharedCacheLock) { sharedCategoryMap[category.trim()]?.takeIf { it.isNotEmpty() } }
+      ?: getCached("cat:${category.lowercase(Locale.US)}:0")
+
+  fun putCachedCategory(category: String, items: List<YouTubeVideoItem>) {
+    if (items.isEmpty()) return
+    synchronized(sharedCacheLock) {
+      sharedCategoryMap[category.trim()] = items
+    }
+  }
 
   suspend fun fetchCategory(category: String, page: Int = 0): Result<List<YouTubeVideoItem>> {
     val cacheKey = "cat:${category.lowercase(Locale.US)}:$page"
     getCached(cacheKey)?.let { return Result.success(it) }
     val baseQuery = when (category) {
-      "Movies" -> "full movie hindi dubbed"
-      "Songs" -> "latest hindi songs"
+      "Movies" -> "new hindi dubbed full movie"
+      "Songs" -> "latest hindi punjabi songs"
       "Cartoons" -> "doraemon hindi episode"
-      "Comedy" -> "hindi comedy scene"
+      "Comedy" -> "best hindi comedy scene"
       "Lofi" -> "lofi chill beats hindi"
-      "Trending" -> "trending songs videos"
+      "Trending" -> "trending videos india"
       else -> "latest trending videos"
     }
     return fetchSearch(baseQuery, page).onSuccess { items ->
-      if (items.isNotEmpty()) putCached(cacheKey, items)
+      if (items.isNotEmpty()) {
+        putCached(cacheKey, items)
+        if (page == 0) putCachedCategory(category, items)
+      }
     }
   }
 
   /**
-   * Fetches a diverse mix across 4 rotating distinct queries (trending, songs, movies, comedy,
-   * cartoons, lofi, entertainment) in parallel, interleaved round-robin with channel caps.
+   * Fetches a diverse mix across 4 rotating distinct queries (songs, movies, comedy, cartoons,
+   * trending, viral clips, lofi) in parallel, interleaved round-robin with channel caps and
+   * strict exclusion of the currently playing videoId & title (blocks remixes/slowed+reverb).
    */
   suspend fun fetchDiverseForYou(
     excludeVideoId: String,
+    excludeTitle: String = "",
     page: Int = 0,
     maxItems: Int = PAGE_SIZE,
   ): Result<List<YouTubeVideoItem>> = coroutineScope {
-    val cacheKey = "mix:$excludeVideoId:$page"
+    val cacheKey = "mix:$excludeVideoId:${excludeTitle.trim().take(24)}:$page"
     getCached(cacheKey)?.let { return@coroutineScope Result.success(it) }
 
     val bucketQueries = DiscoveryMixBuilder.selectRotatingBuckets(pageIndex = page, bucketCount = 4)
@@ -439,6 +444,7 @@ class YouTubeDiscoveryClient(
     val mixed = DiscoveryMixBuilder.mixRoundRobin(
       buckets = rawBuckets,
       excludeVideoId = excludeVideoId,
+      excludeTitle = excludeTitle,
       maxItems = maxItems,
       maxConsecutiveSameChannel = 1,
       maxPerChannel = 2,
@@ -446,15 +452,32 @@ class YouTubeDiscoveryClient(
     )
     if (mixed.isNotEmpty()) {
       putCached(cacheKey, mixed)
+      if (page == 0) putCachedCategory("All", mixed)
       Result.success(mixed)
     } else {
       Result.failure(IllegalStateException("Empty diverse feed"))
     }
   }
 
+  fun clearCategoryCache(category: String) {
+    val clean = category.trim()
+    val prefix = "cat:${clean.lowercase(Locale.US)}:"
+    synchronized(sharedCacheLock) {
+      sharedCategoryMap.remove(clean)
+      val iter = sharedVideoListCache.keys.iterator()
+      while (iter.hasNext()) {
+        val k = iter.next()
+        if (k.startsWith(prefix) || (clean == "All" && k.startsWith("mix:"))) {
+          iter.remove()
+        }
+      }
+    }
+  }
+
   fun clearCache() {
     synchronized(cacheLock) {
       videoListCache.clear()
+      sharedCategoryMap.clear()
     }
   }
 
@@ -492,7 +515,21 @@ class YouTubeDiscoveryClient(
 
   companion object {
     const val PAGE_SIZE = 15
-    private const val MAX_CACHE_ENTRIES = 24
+    private const val MAX_CACHE_ENTRIES = 32
+    private val sharedCacheLock = Any()
+    private val sharedCategoryMap = LinkedHashMap<String, List<YouTubeVideoItem>>(10)
+    private val sharedVideoListCache = object : LinkedHashMap<String, List<YouTubeVideoItem>>(MAX_CACHE_ENTRIES, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<YouTubeVideoItem>>?): Boolean {
+        return size > MAX_CACHE_ENTRIES
+      }
+    }
+    private val sharedHttpClient: OkHttpClient by lazy {
+      OkHttpClient.Builder()
+        .connectTimeout(5_000L, TimeUnit.MILLISECONDS)
+        .readTimeout(6_000L, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .build()
+    }
     private const val DESKTOP_UA =
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     private val PAGE_SUFFIXES = listOf("", "popular", "latest", "best", "mix", "official", "full")

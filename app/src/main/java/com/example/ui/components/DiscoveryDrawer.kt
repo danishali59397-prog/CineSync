@@ -56,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -92,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.cinema.SmartMediaBrain
 import com.example.discovery.DISCOVERY_CATEGORIES
+import com.example.discovery.SongTitleDeduplicator
 import com.example.discovery.WebMovieAdBlocker
 import com.example.discovery.YouTubeDiscoveryClient
 import com.example.discovery.YouTubeVideoItem
@@ -373,6 +375,14 @@ private fun DiscoveryDrawerContent(
 
   var mixRefreshOffset by remember { mutableIntStateOf(0) }
 
+  // Cancel any in-flight HTTP fetches cleanly when drawer closes/disposes
+  DisposableEffect(Unit) {
+    onDispose {
+      fetchJob?.cancel()
+      autocompleteJob?.cancel()
+    }
+  }
+
   fun loadVideos(reset: Boolean, pageToLoad: Int = 0, forceRefresh: Boolean = false) {
     val isCategoryFetch = activeSearchQuery.isBlank()
     val effectivePage = if (forceRefresh && selectedCategory == "All" && isCategoryFetch) {
@@ -384,15 +394,26 @@ private fun DiscoveryDrawerContent(
       pageToLoad
     }
     val categoryKey = if (selectedCategory == "All") {
-      "All:$currentVideoId:$mixRefreshOffset"
+      "All:$currentVideoId:${currentMediaTitle.trim().take(24)}:$mixRefreshOffset"
     } else {
       selectedCategory
     }
 
     if (reset) {
       fetchJob?.cancel()
+      isLoadingMore = false
       if (!forceRefresh && isCategoryFetch && pageToLoad == 0) {
-        val cached = categoryCache[categoryKey] ?: if (selectedCategory != "All") client.getCachedCategory(selectedCategory) else null
+        val rawCached = categoryCache[categoryKey]
+          ?: client.getCachedCategory(selectedCategory)
+        val cached = if (selectedCategory == "All" && !rawCached.isNullOrEmpty()) {
+          val cleanTitle = currentMediaTitle.trim()
+          rawCached.filter { item ->
+            item.videoId != currentVideoId &&
+              (cleanTitle.isEmpty() || !SongTitleDeduplicator.isSameSong(item.title, cleanTitle))
+          }
+        } else {
+          rawCached
+        }
         if (!cached.isNullOrEmpty()) {
           categoryCache[categoryKey] = cached
           videos = cached
@@ -410,7 +431,7 @@ private fun DiscoveryDrawerContent(
       endReached = false
       if (forceRefresh) {
         categoryCache.remove(categoryKey)
-        if (selectedCategory != "All") client.clearCache()
+        client.clearCategoryCache(selectedCategory)
       }
     } else {
       if (isLoading || isLoadingMore || endReached) return
@@ -422,52 +443,72 @@ private fun DiscoveryDrawerContent(
     val capturedCategoryKey = categoryKey
     val capturedCategory = selectedCategory
     val capturedQuery = activeSearchQuery
+    val capturedVideoId = currentVideoId
+    val capturedTitle = currentMediaTitle
 
     fetchJob = scope.launch {
-      val timedResult = withTimeoutOrNull(6_000L) {
-        when {
-          capturedQuery.isNotBlank() -> client.fetchSearch(capturedQuery, pageToLoad)
-          capturedCategory == "All" -> client.fetchDiverseForYou(excludeVideoId = currentVideoId, page = effectivePage)
-          else -> client.fetchCategory(capturedCategory, pageToLoad)
-        }
-      }
-      if (token != activeRequestToken) return@launch
-
-      if (timedResult == null) {
-        if (reset) {
-          videos = emptyList()
-          errorText = "Took too long. Tap to retry."
-        }
-      } else {
-        timedResult.onSuccess { fetched ->
-          if (reset) {
-            videos = fetched
-            currentPage = pageToLoad
-            endReached = fetched.isEmpty()
-            if (fetched.isNotEmpty() && capturedQuery.isBlank() && pageToLoad == 0) {
-              categoryCache[capturedCategoryKey] = fetched
-            }
-            errorText = if (fetched.isEmpty()) "No videos found. Tap to retry." else null
-          } else {
-            val existingIds = videos.mapTo(HashSet()) { it.videoId }
-            val uniqueNew = fetched.filter { existingIds.add(it.videoId) }
-            if (uniqueNew.isEmpty()) {
-              endReached = true
-            } else {
-              videos = videos + uniqueNew
-              currentPage = pageToLoad
-            }
-            errorText = null
+      try {
+        val timedResult = withTimeoutOrNull(6_000L) {
+          when {
+            capturedQuery.isNotBlank() -> client.fetchSearch(capturedQuery, pageToLoad)
+            capturedCategory == "All" -> client.fetchDiverseForYou(
+              excludeVideoId = capturedVideoId,
+              excludeTitle = capturedTitle,
+              page = effectivePage,
+            )
+            else -> client.fetchCategory(capturedCategory, pageToLoad)
           }
-        }.onFailure {
+        }
+        if (token != activeRequestToken) return@launch
+
+        if (timedResult == null) {
           if (reset) {
             videos = emptyList()
-            errorText = "Could not load videos. Tap to retry."
+            endReached = true
+            errorText = "Took too long. Tap to retry."
+          } else {
+            // Stop pagination spinner permanently for this feed on timeout
+            endReached = true
+          }
+        } else {
+          timedResult.onSuccess { fetched ->
+            if (reset) {
+              videos = fetched
+              currentPage = pageToLoad
+              endReached = fetched.isEmpty()
+              if (fetched.isNotEmpty() && capturedQuery.isBlank() && pageToLoad == 0) {
+                categoryCache[capturedCategoryKey] = fetched
+                client.putCachedCategory(capturedCategory, fetched)
+              }
+              errorText = if (fetched.isEmpty()) "No videos found. Tap to retry." else null
+            } else {
+              val existingIds = videos.mapTo(HashSet()) { it.videoId }
+              val uniqueNew = fetched.filter { existingIds.add(it.videoId) }
+              if (uniqueNew.isEmpty()) {
+                endReached = true
+              } else {
+                videos = videos + uniqueNew
+                currentPage = pageToLoad
+              }
+              errorText = null
+            }
+          }.onFailure {
+            if (reset) {
+              videos = emptyList()
+              endReached = true
+              errorText = "Could not load videos. Tap to retry."
+            } else {
+              // Stop pagination spinner on failure instead of looping forever
+              endReached = true
+            }
           }
         }
+      } finally {
+        if (token == activeRequestToken) {
+          isLoading = false
+          isLoadingMore = false
+        }
       }
-      isLoading = false
-      isLoadingMore = false
     }
   }
 
@@ -834,8 +875,13 @@ private fun DiscoveryDrawerContent(
           currentVideoId = currentVideoId,
           isLoading = isLoading,
           isLoadingMore = isLoadingMore,
+          hasMorePages = !endReached,
           errorText = errorText,
           onSelectCategory = { cat ->
+            fetchJob?.cancel()
+            isLoadingMore = false
+            endReached = false
+            errorText = null
             selectedCategory = cat
             activeSearchQuery = ""
             searchDraft = TextFieldValue("")
@@ -874,6 +920,7 @@ private fun ForYouTabContent(
   currentVideoId: String,
   isLoading: Boolean,
   isLoadingMore: Boolean,
+  hasMorePages: Boolean,
   errorText: String?,
   onSelectCategory: (String) -> Unit,
   onRefresh: () -> Unit,
@@ -891,8 +938,8 @@ private fun ForYouTabContent(
       total > 0 && lastVisible >= total - 4
     }
   }
-  LaunchedEffect(shouldLoadMore, videos.size) {
-    if (shouldLoadMore && videos.isNotEmpty() && !isLoading && !isLoadingMore) {
+  LaunchedEffect(shouldLoadMore, videos.size, hasMorePages, isLoading, isLoadingMore, errorText) {
+    if (shouldLoadMore && hasMorePages && videos.isNotEmpty() && !isLoading && !isLoadingMore && errorText == null) {
       onLoadMore()
     }
   }
@@ -1046,7 +1093,7 @@ private fun ForYouTabContent(
               onQueue = { onQueueItem(item) },
             )
           }
-          if (isLoadingMore) {
+          if (isLoadingMore && hasMorePages) {
             item(key = "loading_more_footer") {
               Box(
                 modifier = Modifier

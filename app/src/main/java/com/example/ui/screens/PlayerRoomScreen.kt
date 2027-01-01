@@ -168,8 +168,10 @@ import com.example.player.DualSubtitleEngine
 import com.example.player.SubtitleCue
 import com.example.player.SyncedWebPageHost
 import com.example.player.WebPageHandle
+import com.example.player.YouTubePlaybackQuality
 import com.example.player.YouTubePlayerHandle
 import com.example.player.YouTubePlayerHost
+import com.example.player.YouTubeQualityPrefs
 import com.example.sync.PartnerPresenceSnapshot
 import com.example.sync.RoomPresenceStatus
 import com.example.ui.components.ChatBubble
@@ -187,6 +189,7 @@ import com.example.ui.components.IntermissionOverlay
 import com.example.ui.components.LivePollCornerPill
 import com.example.ui.components.PointerRipple
 import com.example.ui.components.ScreenPointerOverlay
+import com.example.ui.components.YouTubeQualityPillButton
 import com.example.ui.components.formatShortTime
 import com.example.ui.theme.CinemaCoral
 import com.example.ui.theme.CinemaScrim
@@ -450,6 +453,8 @@ fun PlayerRoomScreen(
 
   var hudVisible by remember { mutableStateOf(!isPlaying) }
   var isScrubbing by remember { mutableStateOf(false) }
+  var isQualityMenuOpen by remember { mutableStateOf(false) }
+  var ytPreferredQuality by remember(context) { mutableStateOf(YouTubeQualityPrefs.load(context)) }
   var showRelayDebug by remember { mutableStateOf(false) }
   var showQuickTypeBar by remember { mutableStateOf(false) }
   var portraitReplyingTo by remember { mutableStateOf<ChatMessage?>(null) }
@@ -516,8 +521,8 @@ fun PlayerRoomScreen(
   }
 
   // Calm single HUD auto-hide timer: 3500ms while playing (stays visible while paused or actively scrubbing)
-  LaunchedEffect(hudVisible, isPlaying, isScrubbing, showChatDrawer, showQuickTypeBar, isLocked, isRecordingVoice, lastInteractionMs) {
-    if (hudVisible && isPlaying && !isScrubbing && !showChatDrawer && !showQuickTypeBar && !isLocked && !isRecordingVoice) {
+  LaunchedEffect(hudVisible, isPlaying, isScrubbing, isQualityMenuOpen, showChatDrawer, showQuickTypeBar, isLocked, isRecordingVoice, lastInteractionMs) {
+    if (hudVisible && isPlaying && !isScrubbing && !isQualityMenuOpen && !showChatDrawer && !showQuickTypeBar && !isLocked && !isRecordingVoice) {
       delay(3_500L)
       hudVisible = false
     }
@@ -686,6 +691,7 @@ fun PlayerRoomScreen(
               videoId = session.mediaRef,
               handle = ytHandle,
               inPipMode = inPipMode,
+              initialQuality = ytPreferredQuality,
               onReady = onYtReady,
               onStateChanged = onYtStateChanged,
               onError = onYtError,
@@ -1100,6 +1106,24 @@ fun PlayerRoomScreen(
                 modifier = Modifier.fillMaxSize(),
               ) {
                 Box(modifier = Modifier.fillMaxSize()) {
+                  if (session.watchMode == WatchMode.YOUTUBE) {
+                    YouTubeQualityPillButton(
+                      selectedQuality = ytPreferredQuality,
+                      onSelectQuality = { quality ->
+                        ytPreferredQuality = quality
+                        YouTubeQualityPrefs.save(context, quality)
+                        ytHandle.setPlaybackQuality(quality)
+                        lastInteractionMs = System.currentTimeMillis()
+                      },
+                      onMenuExpandedChange = { open ->
+                        isQualityMenuOpen = open
+                        lastInteractionMs = System.currentTimeMillis()
+                      },
+                      modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 6.dp),
+                    )
+                  }
                   Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -2164,6 +2188,22 @@ fun PlayerRoomScreen(
                   isFxActive = activeCinemaFx != null,
                   onSelectFx = onTriggerCinemaFx,
                   tint = SyncCyan,
+                )
+              }
+              if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
+                YouTubeQualityPillButton(
+                  selectedQuality = ytPreferredQuality,
+                  onSelectQuality = { quality ->
+                    ytPreferredQuality = quality
+                    YouTubeQualityPrefs.save(context, quality)
+                    ytHandle.setPlaybackQuality(quality)
+                    lastInteractionMs = System.currentTimeMillis()
+                  },
+                  onMenuExpandedChange = { open ->
+                    isQualityMenuOpen = open
+                    lastInteractionMs = System.currentTimeMillis()
+                  },
+                  modifier = Modifier.padding(end = 2.dp),
                 )
               }
               IconButton(onClick = onOpenMoreTools, modifier = Modifier.testTag("more_tools_button")) {

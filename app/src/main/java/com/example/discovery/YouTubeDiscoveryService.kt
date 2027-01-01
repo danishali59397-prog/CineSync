@@ -35,12 +35,12 @@ object YouTubeDiscoveryService {
     categoryCache[category.trim()]?.takeIf { it.isNotEmpty() }
 
   fun categoryQueryFor(category: String): String = when (category.trim()) {
-    "Movies" -> "full movie hindi dubbed"
-    "Songs" -> "latest hindi songs"
+    "Movies" -> "new hindi dubbed full movie"
+    "Songs" -> "latest hindi punjabi songs"
     "Cartoons" -> "doraemon hindi episode"
-    "Comedy" -> "hindi comedy scene"
+    "Comedy" -> "best hindi comedy scene"
     "Lofi" -> "lofi chill beats hindi"
-    "Trending" -> "trending songs videos"
+    "Trending" -> "trending videos india"
     else -> "latest trending videos"
   }
 
@@ -162,6 +162,7 @@ object YouTubeDiscoveryService {
     val mixed = DiscoveryMixBuilder.mixRoundRobin(
       buckets = rawBuckets,
       excludeVideoId = videoId.trim(),
+      excludeTitle = currentTitle,
       maxItems = maxItems,
       maxConsecutiveSameChannel = 1,
       maxPerChannel = 2,

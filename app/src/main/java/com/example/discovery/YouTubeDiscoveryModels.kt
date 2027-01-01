@@ -38,13 +38,13 @@ data class YouTubeVideoItem(
  */
 object DiscoveryMixBuilder {
   val DIVERSE_FOR_YOU_BUCKETS: List<String> = listOf(
-    "trending videos india",
     "latest hindi punjabi songs",
-    "full movie hindi dubbed",
-    "best hindi comedy scenes",
-    "cartoons doraemon shinchan hindi",
+    "new hindi dubbed full movie",
+    "best hindi comedy scene",
+    "doraemon hindi episode",
+    "trending videos india",
+    "viral entertainment clips",
     "lofi chill mashup songs",
-    "viral entertainment videos",
   )
 
   fun selectRotatingBuckets(pageIndex: Int, bucketCount: Int = 4): List<String> {
@@ -59,14 +59,27 @@ object DiscoveryMixBuilder {
   fun mixRoundRobin(
     buckets: List<List<YouTubeVideoItem>>,
     excludeVideoId: String,
+    excludeTitle: String = "",
     maxItems: Int = 18,
     maxConsecutiveSameChannel: Int = 1,
     maxPerChannel: Int = 2,
     rotateSeed: Int = 0,
   ): List<YouTubeVideoItem> {
     if (buckets.isEmpty() || maxItems <= 0) return emptyList()
+    val cleanExcludeTitle = excludeTitle.trim().takeUnless { it.startsWith("YouTube (") }.orEmpty()
+    val normalizedExclude = if (cleanExcludeTitle.isNotEmpty()) {
+      SongTitleDeduplicator.normalizeSongTitle(cleanExcludeTitle)
+    } else {
+      ""
+    }
     val rotatedBuckets = buckets.mapIndexed { idx, list ->
-      val valid = list.filter { it.videoId.isNotBlank() && it.videoId != excludeVideoId }
+      val valid = list.filter { item ->
+        if (item.videoId.isBlank() || item.videoId == excludeVideoId) return@filter false
+        if (normalizedExclude.isNotEmpty() && SongTitleDeduplicator.isSameSong(item.title, cleanExcludeTitle)) {
+          return@filter false
+        }
+        true
+      }
       if (valid.size <= 1 || rotateSeed == 0) {
         valid
       } else {
