@@ -56,6 +56,17 @@ object SyncJson {
     } else {
       event.effectName.takeIf { it.isNotBlank() && it != "NONE" }?.let { appendField("ef", it.take(24)) }
     }
+    if (event.type == SyncEventType.SYNC_HEARTBEAT || event.type == SyncEventType.SYNC_STATE || event.playbackRate != 1.0f) {
+      append(",\"pr\":")
+      append(event.playbackRate)
+    }
+    if (event.type == SyncEventType.BUFFERING || event.isBuffering) {
+      appendBool("buf", event.isBuffering)
+    }
+    if (event.syncEpoch > 0L) appendLong("ep", event.syncEpoch)
+    if (event.t2Ms > 0L) appendLong("t2", event.t2Ms)
+    if (event.t3Ms > 0L) appendLong("t3", event.t3Ms)
+    if (event.t4Ms > 0L) appendLong("t4", event.t4Ms)
     append('}')
   }
 
@@ -96,6 +107,12 @@ object SyncJson {
       isTypingFlag = map.bool("ty"),
       sceneTimestampMs = map.nullableLong("sts")?.takeIf { it >= 0L },
       effectName = map.string("fxType").ifBlank { map.string("ef") },
+      playbackRate = (map["pr"] as? Number)?.toFloat()?.takeIf { it.isFinite() && it in 0.25f..4.0f } ?: 1.0f,
+      isBuffering = map.bool("buf"),
+      syncEpoch = map.long("ep"),
+      t2Ms = map.long("t2"),
+      t3Ms = map.long("t3"),
+      t4Ms = map.long("t4"),
     )
   }
 

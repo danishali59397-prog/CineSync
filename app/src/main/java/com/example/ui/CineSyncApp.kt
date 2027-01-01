@@ -222,7 +222,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> viewModel.onChatForegroundChanged(true)
-        Lifecycle.Event.ON_PAUSE -> viewModel.onChatForegroundChanged(false)
+        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.onChatForegroundChanged(false)
         else -> Unit
       }
     }
@@ -911,12 +911,14 @@ private fun PlayerRoomRoute(
   val partnerStarRating by viewModel.partnerRating.collectAsStateWithLifecycle()
   val activeCinemaFx by viewModel.activeCinemaFx.collectAsStateWithLifecycle()
   val fxCooldownUntilMs by viewModel.fxCooldownUntilMs.collectAsStateWithLifecycle()
+  val syncStatusBadge by viewModel.syncStatusBadge.collectAsStateWithLifecycle()
 
   PlayerRoomScreen(
     session = session,
     connectionState = connectionState,
     exoPlayer = viewModel.exoPlayer,
     ytHandle = viewModel.ytHandle,
+    webPageHandle = viewModel.webPageHandle,
     isPlaying = isPlaying,
     isBuffering = isBuffering,
     isLocked = isLocked,
@@ -1108,6 +1110,8 @@ private fun PlayerRoomRoute(
     fxCooldownUntilMs = fxCooldownUntilMs,
     onTriggerCinemaFx = viewModel::triggerCinemaFx,
     onClearCinemaFx = viewModel::clearActiveCinemaFx,
+    syncStatusBadge = syncStatusBadge,
+    onWebPageVideoSyncEvent = viewModel::onWebPageVideoSyncEvent,
   )
 }
 

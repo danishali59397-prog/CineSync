@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.util.TypedValue
 import android.view.SurfaceView
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -87,6 +88,7 @@ import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -98,6 +100,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -174,6 +177,10 @@ import com.example.player.YouTubePlayerHost
 import com.example.player.YouTubeQualityPrefs
 import com.example.sync.PartnerPresenceSnapshot
 import com.example.sync.RoomPresenceStatus
+import com.example.sync.VideoBrightnessBoost
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.components.ChatBubble
 import com.example.ui.components.ChatCornerToast
 import com.example.ui.components.ChatDrawerOverlay
@@ -243,6 +250,7 @@ fun PlayerRoomScreen(
   connectionState: ConnectionState,
   exoPlayer: ExoPlayer?,
   ytHandle: YouTubePlayerHandle,
+  webPageHandle: WebPageHandle? = null,
   isPlaying: Boolean,
   isBuffering: Boolean,
   isLocked: Boolean,
@@ -420,13 +428,17 @@ fun PlayerRoomScreen(
   fxCooldownUntilMs: Long = 0L,
   onTriggerCinemaFx: (CinemaFxType) -> Unit = {},
   onClearCinemaFx: (String?) -> Unit = {},
+  // Flagship Sub-Second Sync
+  syncStatusBadge: String = "",
+  onWebPageVideoSyncEvent: (String, Long) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
   var showDiscoveryDrawer by remember { mutableStateOf(false) }
   var showDoodlePad by remember { mutableStateOf(false) }
   var portraitEditingMessage by remember { mutableStateOf<ChatMessage?>(null) }
-  val syncedWebPageHandle = remember { WebPageHandle() }
+  val fallbackWebPageHandle = remember { WebPageHandle() }
+  val syncedWebPageHandle = webPageHandle ?: fallbackWebPageHandle
   val view = LocalView.current
   val audioManager = remember(context) {
     context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -455,6 +467,11 @@ fun PlayerRoomScreen(
   var isScrubbing by remember { mutableStateOf(false) }
   var isQualityMenuOpen by remember { mutableStateOf(false) }
   var ytPreferredQuality by remember(context) { mutableStateOf(YouTubeQualityPrefs.load(context)) }
+  var brightnessBoost by remember { mutableStateOf(VideoBrightnessBoost.NORMAL) }
+  val isExoPlayerMode = session.watchMode != WatchMode.YOUTUBE &&
+    session.watchMode != WatchMode.WEB_PAGE &&
+    session.hostStreamMode != HostStreamMode.REMOTE_P2P_WEBRTC
+  val lifecycleOwner = LocalLifecycleOwner.current
   var showRelayDebug by remember { mutableStateOf(false) }
   var showQuickTypeBar by remember { mutableStateOf(false) }
   var portraitReplyingTo by remember { mutableStateOf<ChatMessage?>(null) }
@@ -496,6 +513,58 @@ fun PlayerRoomScreen(
         win.attributes = lp
       }
       isAutoDimmed = false
+    }
+  }
+
+  fun resetWindowBrightnessToSystem() {
+    (context as? Activity)?.window?.let { win ->
+      val lp = win.attributes
+      if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        win.attributes = lp
+      }
+    }
+  }
+
+  // Per-device movie-area-only brightness boost (never synced to partner).
+  LaunchedEffect(brightnessBoost, session.watchMode, session.mediaRef, isAppInForeground) {
+    val css = brightnessBoost.cssFilter()
+    when (session.watchMode) {
+      WatchMode.YOUTUBE -> {
+        ytHandle.setBrightnessFilter(css)
+        resetWindowBrightnessToSystem()
+      }
+      WatchMode.WEB_PAGE -> {
+        syncedWebPageHandle.setVideoBrightnessFilter(css)
+        resetWindowBrightnessToSystem()
+      }
+      else -> {
+        if (isExoPlayerMode && isAppInForeground && brightnessBoost.isBoosted) {
+          (context as? Activity)?.window?.let { win ->
+            val lp = win.attributes
+            lp.screenBrightness = brightnessBoost.windowBrightness
+            win.attributes = lp
+          }
+        } else {
+          resetWindowBrightnessToSystem()
+        }
+      }
+    }
+  }
+
+  // Always restore system brightness on ON_STOP and room exit (battery & OLED safety).
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP) {
+        resetWindowBrightnessToSystem()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      ytHandle.setBrightnessFilter("none")
+      syncedWebPageHandle.setVideoBrightnessFilter("none")
+      resetWindowBrightnessToSystem()
     }
   }
 
@@ -707,6 +776,7 @@ fun PlayerRoomScreen(
               onDirectStreamDetected = { streamUrl ->
                 onPlayDirectStream(streamUrl, session.mediaTitle.ifBlank { "Web Stream" })
               },
+              onVideoSyncEvent = onWebPageVideoSyncEvent,
               modifier = Modifier.fillMaxSize(),
             )
           } else if (session.watchMode != WatchMode.YOUTUBE && exoPlayer != null && session.mediaRef.isNotBlank()) {
@@ -1106,23 +1176,35 @@ fun PlayerRoomScreen(
                 modifier = Modifier.fillMaxSize(),
               ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                  if (session.watchMode == WatchMode.YOUTUBE) {
-                    YouTubeQualityPillButton(
-                      selectedQuality = ytPreferredQuality,
-                      onSelectQuality = { quality ->
-                        ytPreferredQuality = quality
-                        YouTubeQualityPrefs.save(context, quality)
-                        ytHandle.setPlaybackQuality(quality)
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                      .align(Alignment.TopEnd)
+                      .padding(top = 4.dp, end = 6.dp),
+                  ) {
+                    VideoBrightnessPillButton(
+                      boost = brightnessBoost,
+                      onCycle = {
+                        brightnessBoost = brightnessBoost.next()
                         lastInteractionMs = System.currentTimeMillis()
                       },
-                      onMenuExpandedChange = { open ->
-                        isQualityMenuOpen = open
-                        lastInteractionMs = System.currentTimeMillis()
-                      },
-                      modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 6.dp),
                     )
+                    if (session.watchMode == WatchMode.YOUTUBE) {
+                      YouTubeQualityPillButton(
+                        selectedQuality = ytPreferredQuality,
+                        onSelectQuality = { quality ->
+                          ytPreferredQuality = quality
+                          YouTubeQualityPrefs.save(context, quality)
+                          ytHandle.setPlaybackQuality(quality)
+                          lastInteractionMs = System.currentTimeMillis()
+                        },
+                        onMenuExpandedChange = { open ->
+                          isQualityMenuOpen = open
+                          lastInteractionMs = System.currentTimeMillis()
+                        },
+                      )
+                    }
                   }
                   Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1565,6 +1647,13 @@ fun PlayerRoomScreen(
                   )
                 }
               }
+              if (isExoPlayerMode && brightnessBoost.isBoosted) {
+                Box(
+                  modifier = Modifier
+                    .matchParentSize()
+                    .background(ComposeColor.Black.copy(alpha = brightnessBoost.chatDimVeilAlpha)),
+                )
+              }
             }
           } else {
             Spacer(modifier = Modifier.weight(1f, fill = true))
@@ -1894,6 +1983,7 @@ fun PlayerRoomScreen(
               isSolo = session.isSolo,
               roomCode = session.roomCode,
               presence = roomPresence,
+              syncStatusBadge = syncStatusBadge,
               onClick = {
                 if (!session.isSolo) showRelayDebug = !showRelayDebug
               },
@@ -2151,6 +2241,7 @@ fun PlayerRoomScreen(
                   isSolo = session.isSolo,
                   roomCode = session.roomCode,
                   presence = roomPresence,
+                  syncStatusBadge = syncStatusBadge,
                   onClick = {
                     lastInteractionMs = System.currentTimeMillis()
                     if (!session.isSolo) showRelayDebug = !showRelayDebug
@@ -2188,6 +2279,16 @@ fun PlayerRoomScreen(
                   isFxActive = activeCinemaFx != null,
                   onSelectFx = onTriggerCinemaFx,
                   tint = SyncCyan,
+                )
+              }
+              if (session.mediaRef.isNotBlank()) {
+                VideoBrightnessPillButton(
+                  boost = brightnessBoost,
+                  onCycle = {
+                    brightnessBoost = brightnessBoost.next()
+                    lastInteractionMs = System.currentTimeMillis()
+                  },
+                  modifier = Modifier.padding(end = 2.dp),
                 )
               }
               if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
@@ -2639,14 +2740,59 @@ private fun UnreadFloatingChatButton(
 }
 
 @Composable
+private fun VideoBrightnessPillButton(
+  boost: VideoBrightnessBoost,
+  onCycle: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val accent = if (boost.isBoosted) WarnAmber else ComposeColor.White
+  Surface(
+    onClick = onCycle,
+    color = GlassPillSurface,
+    border = BorderStroke(
+      width = 0.8.dp,
+      color = if (boost.isBoosted) WarnAmber.copy(alpha = 0.72f) else ComposeColor.White.copy(alpha = 0.22f),
+    ),
+    shape = RoundedCornerShape(999.dp),
+    modifier = modifier
+      .minimumInteractiveComponentSize()
+      .heightIn(min = 26.dp)
+      .testTag("video_brightness_boost_pill"),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.WbSunny,
+        contentDescription = "Movie brightness boost ${boost.label}",
+        tint = accent,
+        modifier = Modifier.size(12.dp),
+      )
+      Text(
+        text = boost.label,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = accent,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+@Composable
 private fun LivePartnerStatusPill(
   isSolo: Boolean,
   roomCode: String,
   presence: PartnerPresenceSnapshot,
+  syncStatusBadge: String = "",
   onClick: () -> Unit,
 ) {
   val dotColor = when {
     isSolo -> SyncCyan
+    presence.status == RoomPresenceStatus.CONNECTED && syncStatusBadge == "Partner buffering..." -> WarnAmber
+    presence.status == RoomPresenceStatus.CONNECTED && syncStatusBadge == "Syncing..." -> SyncCyan
     presence.status == RoomPresenceStatus.CONNECTED -> LockGreen
     presence.status == RoomPresenceStatus.OFFLINE -> CinemaCoral
     else -> WarnAmber
@@ -2655,7 +2801,12 @@ private fun LivePartnerStatusPill(
     isSolo -> "Solo Cinema"
     presence.status == RoomPresenceStatus.CONNECTED -> {
       val name = presence.partnerName.ifBlank { "Partner" }
-      "Connected (2/2) • $name"
+      when (syncStatusBadge) {
+        "Partner buffering..." -> "Partner buffering..."
+        "Syncing..." -> "Syncing..."
+        "Synced" -> "Synced • $name"
+        else -> "Connected (2/2) • $name"
+      }
     }
     presence.status == RoomPresenceStatus.OFFLINE -> "Partner offline (1/2)"
     else -> "Waiting for partner (1/2) • $roomCode"

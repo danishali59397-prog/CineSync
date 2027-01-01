@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -92,6 +93,90 @@ class WebPageHandle {
   fun canGoForward(): Boolean = webView?.canGoForward() == true
   fun currentUrl(): String = webView?.url.orEmpty().ifBlank { lastLoadedUrl }
   fun currentTitle(): String = webView?.title.orEmpty()
+
+  fun playVideo() {
+    webView?.post {
+      webView?.evaluateJavascript(
+        "(function(){try{var v=document.querySelector('video');if(v&&v.paused){v.play().catch(function(){});}}catch(_){}})();",
+        null,
+      )
+    }
+  }
+
+  fun pauseVideo() {
+    webView?.post {
+      webView?.evaluateJavascript(
+        "(function(){try{var v=document.querySelector('video');if(v&&!v.paused){v.pause();}}catch(_){}})();",
+        null,
+      )
+    }
+  }
+
+  fun seekVideoTo(posMs: Long) {
+    val targetSec = posMs.coerceAtLeast(0L) / 1000.0
+    webView?.post {
+      webView?.evaluateJavascript(
+        "(function(){try{var v=document.querySelector('video');if(v){v.currentTime=$targetSec;}}catch(_){}})();",
+        null,
+      )
+    }
+  }
+
+  fun setPlaybackRate(rate: Float) {
+    val safeRate = rate.coerceIn(0.92f, 1.08f)
+    webView?.post {
+      webView?.evaluateJavascript(
+        "(function(){try{var v=document.querySelector('video');if(v){v.playbackRate=$safeRate;}}catch(_){}})();",
+        null,
+      )
+    }
+  }
+
+  fun pauseAndLockVideo(exactMs: Long) {
+    val safeMs = exactMs.coerceAtLeast(0L)
+    val targetSec = safeMs / 1000.0
+    webView?.post {
+      webView?.evaluateJavascript(
+        "(function(){try{var v=document.querySelector('video');if(v){v.pause();if(Math.abs(v.currentTime*1000-$safeMs)>250){v.currentTime=$targetSec;}}}catch(_){}})();",
+        null,
+      )
+    }
+  }
+
+  fun setVideoBrightnessFilter(cssFilter: String) {
+    val safe = if (cssFilter == "none" || cssFilter.startsWith("brightness(")) {
+      cssFilter.replace("'", "")
+    } else {
+      "none"
+    }
+    webView?.post {
+      webView?.evaluateJavascript(
+        "(function(){try{var list=document.querySelectorAll('video');for(var i=0;i<list.length;i++){list[i].style.filter='$safe';}}catch(_){}})();",
+        null,
+      )
+    }
+  }
+
+  fun queryVideoPositionMs(onResult: (Long) -> Unit) {
+    val wv = webView ?: return
+    wv.post {
+      wv.evaluateJavascript(
+        "(function(){try{var v=document.querySelector('video');if(v&&isFinite(v.currentTime)){return Math.round(v.currentTime*1000);}}catch(_){}return -1;})();",
+      ) { raw ->
+        val ms = raw?.trim()?.trim('"')?.toLongOrNull() ?: -1L
+        if (ms >= 0L) onResult(ms)
+      }
+    }
+  }
+}
+
+private class WebVideoSyncBridge(
+  private val onVideoEvent: (event: String, posMs: Long) -> Unit,
+) {
+  @JavascriptInterface
+  fun onEvent(event: String, posMs: Long) {
+    onVideoEvent(event, posMs.coerceAtLeast(0L))
+  }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -104,6 +189,7 @@ fun SyncedWebPageHost(
   onUrlChanged: (url: String, title: String) -> Unit = { _, _ -> },
   onDirectStreamDetected: (String) -> Unit = {},
   onAdBlocked: () -> Unit = {},
+  onVideoSyncEvent: (event: String, posMs: Long) -> Unit = { _, _ -> },
 ) {
   val lifecycleOwner = LocalLifecycleOwner.current
   var progress by remember { mutableIntStateOf(100) }
@@ -149,6 +235,10 @@ fun SyncedWebPageHost(
           isFocusableInTouchMode = true
           CookieManager.getInstance().setAcceptCookie(true)
           CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+          addJavascriptInterface(
+            WebVideoSyncBridge { evt, posMs -> post { onVideoSyncEvent(evt, posMs) } },
+            "CineSyncWebVideo",
+          )
 
           settings.apply {
             javaScriptEnabled = true
@@ -184,6 +274,11 @@ fun SyncedWebPageHost(
             override fun onPageFinished(view: WebView?, pageUrl: String?) {
               progress = 100
               if (!pageUrl.isNullOrBlank()) onUrlChanged(pageUrl, view?.title.orEmpty())
+              // Lightweight safe HTML5 <video> hook bridging play/pause/waiting/playing/currentTime
+              view?.evaluateJavascript(
+                "(function(){try{var v=document.querySelector('video');if(!v||v.__csHooked)return;v.__csHooked=true;var emit=function(n){try{if(window.CineSyncWebVideo&&isFinite(v.currentTime)){window.CineSyncWebVideo.onEvent(n,Math.round(v.currentTime*1000));}}catch(_){}};v.addEventListener('play',function(){emit('play');});v.addEventListener('pause',function(){emit('pause');});v.addEventListener('waiting',function(){emit('waiting');});v.addEventListener('playing',function(){emit('playing');});}catch(_){}})();",
+                null,
+              )
             }
 
             override fun shouldOverrideUrlLoading(

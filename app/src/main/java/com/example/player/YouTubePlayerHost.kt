@@ -158,8 +158,17 @@ class YouTubeBridge(
   fun onPlayerState(state: Int, currentSec: Double, durationSec: Double) {
     onState(
       state,
-      (currentSec * 1000.0).toLong().coerceAtLeast(0L),
-      (durationSec * 1000.0).toLong().coerceAtLeast(0L),
+      Math.round(currentSec * 1000.0).coerceAtLeast(0L),
+      Math.round(durationSec * 1000.0).coerceAtLeast(0L),
+    )
+  }
+
+  @JavascriptInterface
+  fun onPlayerStateMs(state: Int, currentMs: Long, durationMs: Long) {
+    onState(
+      state,
+      currentMs.coerceAtLeast(0L),
+      durationMs.coerceAtLeast(0L),
     )
   }
 
@@ -178,6 +187,9 @@ class YouTubePlayerHandle {
   internal var lastShouldPlay: Boolean = false
   @Volatile internal var knownDurationMs: Long = 0L
   @Volatile internal var preferredQualityKey: String = YouTubePlaybackQuality.AUTO.key
+  @Volatile internal var isAttachedAndActive: Boolean = false
+  @Volatile internal var lastRemoteSeekAtMs: Long = 0L
+  @Volatile internal var lastRemoteSeekTargetMs: Long = -1L
 
   fun setPlaybackQuality(quality: YouTubePlaybackQuality) {
     preferredQualityKey = quality.key
@@ -187,6 +199,15 @@ class YouTubePlayerHandle {
 
   fun setPlaybackQuality(rawKey: String) {
     setPlaybackQuality(YouTubePlaybackQuality.fromKey(rawKey))
+  }
+
+  fun setPlaybackRate(rate: Float) {
+    val safeRate = rate.coerceIn(0.92f, 1.08f)
+    webView?.post { webView?.evaluateJavascript("csSetRate($safeRate)", null) }
+  }
+
+  fun isWithinRemoteSeekGuard(nowMs: Long = System.currentTimeMillis()): Boolean {
+    return lastRemoteSeekAtMs > 0L && (nowMs - lastRemoteSeekAtMs) < 1_500L
   }
 
   fun play() {
@@ -199,11 +220,41 @@ class YouTubePlayerHandle {
     webView?.post { webView?.evaluateJavascript("csPause()", null) }
   }
 
+  /** Atomically pauses and snaps to [exactMs] in JS while suppressing echo callbacks for 1200ms. */
+  fun pauseAndLock(exactMs: Long) {
+    val safePos = exactMs.coerceAtLeast(0L)
+    lastShouldPlay = false
+    lastKnownPosMs = safePos
+    lastRemoteSeekAtMs = System.currentTimeMillis()
+    lastRemoteSeekTargetMs = safePos
+    webView?.post { webView?.evaluateJavascript("pauseAndLock($safePos)", null) }
+  }
+
+  /** Applies GPU-accelerated CSS brightness filter strictly on #player inside the WebView. */
+  fun setBrightnessFilter(cssFilter: String) {
+    val safe = if (cssFilter == "none" || cssFilter.startsWith("brightness(")) {
+      cssFilter.replace("'", "")
+    } else {
+      "none"
+    }
+    webView?.post { webView?.evaluateJavascript("csSetBrightness('$safe')", null) }
+  }
+
   /** Always converts ms -> seconds, clamps, passes allowSeekAhead = true, and verifies play after 250ms. */
-  fun seekTo(positionMs: Long, shouldPlay: Boolean = false, durationMs: Long = knownDurationMs) {
-    lastKnownPosMs = positionMs.coerceAtLeast(0L)
+  fun seekTo(
+    positionMs: Long,
+    shouldPlay: Boolean = false,
+    durationMs: Long = knownDurationMs,
+    isRemoteSeek: Boolean = false,
+  ) {
+    val safePos = positionMs.coerceAtLeast(0L)
+    lastKnownPosMs = safePos
     lastShouldPlay = shouldPlay
-    val js = YouTubeSeekMath.buildSyncSeekJs(positionMs, durationMs, shouldPlay)
+    if (isRemoteSeek) {
+      lastRemoteSeekAtMs = System.currentTimeMillis()
+      lastRemoteSeekTargetMs = safePos
+    }
+    val js = YouTubeSeekMath.buildSyncSeekJs(safePos, durationMs, shouldPlay)
     webView?.post { webView?.evaluateJavascript(js, null) }
   }
 
@@ -239,6 +290,7 @@ class YouTubePlayerHandle {
   }
 
   fun requestPoll() {
+    if (!isAttachedAndActive) return
     webView?.post { webView?.evaluateJavascript("csPoll()", null) }
   }
 
@@ -249,6 +301,9 @@ class YouTubePlayerHandle {
     lastKnownPosMs = 0L
     lastShouldPlay = false
     knownDurationMs = 0L
+    isAttachedAndActive = false
+    lastRemoteSeekAtMs = 0L
+    lastRemoteSeekTargetMs = -1L
   }
 }
 
@@ -289,14 +344,17 @@ fun YouTubePlayerHost(
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
+          handle.isAttachedAndActive = true
           handle.webView?.onResume()
+          handle.webView?.evaluateJavascript("csSetActive(true)", null)
           if (handle.lastShouldPlay) {
             handle.webView?.evaluateJavascript("csStartPollIfPlaying()", null)
           }
         }
         Lifecycle.Event.ON_PAUSE -> {
           if (!latestInPip) {
-            handle.webView?.evaluateJavascript("csStopPoll()", null)
+            handle.isAttachedAndActive = false
+            handle.webView?.evaluateJavascript("csSetActive(false)", null)
             handle.webView?.onPause()
           }
         }
@@ -310,9 +368,11 @@ fun YouTubePlayerHost(
   }
 
   DisposableEffect(Unit) {
+    handle.isAttachedAndActive = true
     onDispose {
+      handle.isAttachedAndActive = false
       handle.webView?.apply {
-        evaluateJavascript("csStopPoll()", null)
+        evaluateJavascript("csSetActive(false)", null)
         stopLoading()
         removeJavascriptInterface("CineSyncYT")
         destroy()
@@ -369,11 +429,19 @@ fun YouTubePlayerHost(
           },
           onState = { code, posMs, durMs ->
             post {
-              if (posMs > 0L) handle.lastKnownPosMs = posMs
+              // Never let a stale pre-seek currentTime overwrite a newer remote seek target
+              val inSeekGuard = handle.isWithinRemoteSeekGuard()
+              val staleVsTarget = inSeekGuard &&
+                handle.lastRemoteSeekTargetMs >= 0L &&
+                kotlin.math.abs(posMs - handle.lastRemoteSeekTargetMs) > 3_000L
+              if (!staleVsTarget && posMs > 0L) {
+                handle.lastKnownPosMs = posMs
+              }
               if (durMs > 0L) handle.knownDurationMs = durMs
+              val effectivePosMs = if (staleVsTarget) handle.lastRemoteSeekTargetMs else posMs
               val isPlaying = code == 1
               val isBuffering = code == 3
-              latestOnState(code, isPlaying, isBuffering, posMs, durMs)
+              latestOnState(code, isPlaying, isBuffering, effectivePosMs, durMs)
             }
           },
           onError = { code ->
@@ -451,6 +519,12 @@ internal fun buildYouTubeEmbedHtml(
         var pendingShouldPlay = false;
         var currentUseNocookie = false;
         var preferredQuality = '$safeQualityKey';
+        var hostActive = true;
+        var lastRemoteSeekAtMs = 0;
+        var lastRemoteSeekTargetSec = -1;
+        var REMOTE_SEEK_IGNORE_MS = 1200;
+        var lastBridgeEmitAtMs = 0;
+        var currentBrightnessFilter = 'none';
         var pollTimer = null;
         var seekVerifyTimer = null;
         var APP_ORIGIN = '$origin';
@@ -464,11 +538,25 @@ internal fun buildYouTubeEmbedHtml(
         document.head.appendChild(tag);
 
         function safeEmitState(stateCode) {
+          if (!hostActive) return;
           try {
             if (window.CineSyncYT && player) {
               var cur = player.getCurrentTime ? (player.getCurrentTime() || 0) : 0;
               var dur = player.getDuration ? (player.getDuration() || 0) : 0;
-              window.CineSyncYT.onPlayerState(stateCode, cur, dur);
+              var sinceSeek = lastRemoteSeekAtMs > 0 ? (Date.now() - lastRemoteSeekAtMs) : 999999;
+              if (sinceSeek < REMOTE_SEEK_IGNORE_MS && lastRemoteSeekTargetSec >= 0) {
+                if (Math.abs(cur - lastRemoteSeekTargetSec) > 3.0) {
+                  // Ignore stale pre-seek currentTime during the 1500ms remote seek guard
+                  return;
+                }
+              }
+              var curMs = Math.round(Math.max(0, cur) * 1000);
+              var durMs = Math.round(Math.max(0, dur) * 1000);
+              if (window.CineSyncYT.onPlayerStateMs) {
+                window.CineSyncYT.onPlayerStateMs(stateCode, curMs, durMs);
+              } else {
+                window.CineSyncYT.onPlayerState(stateCode, cur, dur);
+              }
             }
           } catch (_) {}
         }
@@ -485,7 +573,18 @@ internal fun buildYouTubeEmbedHtml(
 
         function startPollLoop() {
           if (pollTimer) clearInterval(pollTimer);
-          pollTimer = setInterval(csPoll, 1000);
+          // Poll player.getCurrentTime() every 250ms while playing; push integer ms to Kotlin every 500ms
+          pollTimer = setInterval(function() {
+            if (!hostActive || !playerReady || !player || !player.getCurrentTime) return;
+            try {
+              var cur = player.getCurrentTime() || 0;
+              var nowMs = Date.now();
+              if ((nowMs - lastBridgeEmitAtMs) >= 500) {
+                lastBridgeEmitAtMs = nowMs;
+                safeEmitState(player.getPlayerState ? player.getPlayerState() : 1);
+              }
+            } catch (_) {}
+          }, 250);
         }
 
         function buildEmbedSrc(id, useNocookie, startSec, autoplay) {
@@ -524,14 +623,17 @@ internal fun buildYouTubeEmbedHtml(
                   } catch (_) {}
                 },
                 onStateChange: function(e) {
+                  var sinceSeek = lastRemoteSeekAtMs > 0 ? (Date.now() - lastRemoteSeekAtMs) : 999999;
                   if (e.data === 1) {
-                    startPollLoop();
+                    if (hostActive) startPollLoop();
                     applyQualityHint(preferredQuality);
                   } else if (e.data === 3) {
                     csStopPoll();
                     applyQualityHint(preferredQuality);
+                    if (sinceSeek < REMOTE_SEEK_IGNORE_MS) return;
                   } else {
                     csStopPoll();
+                    if (sinceSeek < REMOTE_SEEK_IGNORE_MS && (e.data === 2 || e.data === -1)) return;
                   }
                   safeEmitState(e.data);
                 },
@@ -567,6 +669,7 @@ internal fun buildYouTubeEmbedHtml(
           iframe.setAttribute('frameborder', '0');
           iframe.src = buildEmbedSrc(id, currentUseNocookie, pendingStartSec, pendingShouldPlay);
           host.innerHTML = '';
+          iframe.style.filter = currentBrightnessFilter;
           host.appendChild(iframe);
           bindYtPlayerToExistingIframe();
         }
@@ -622,10 +725,39 @@ internal fun buildYouTubeEmbedHtml(
           }
         }
 
+        function pauseAndLock(exactMs) {
+          var targetMs = Math.max(0, Number(exactMs) || 0);
+          var targetSec = clampSec(targetMs / 1000.0);
+          pendingShouldPlay = false;
+          pendingStartSec = targetSec;
+          lastRemoteSeekAtMs = Date.now();
+          lastRemoteSeekTargetSec = targetSec;
+          csStopPoll();
+          if (playerReady && player) {
+            try {
+              if (player.pauseVideo) player.pauseVideo();
+              var cur = player.getCurrentTime ? (player.getCurrentTime() || 0) : targetSec;
+              if (Math.abs((cur * 1000.0) - targetMs) > 250 && player.seekTo) {
+                player.seekTo(targetSec, true);
+              }
+            } catch (_) {}
+          }
+        }
+
+        function csSetBrightness(cssFilter) {
+          currentBrightnessFilter = (typeof cssFilter === 'string' && cssFilter.length > 0) ? cssFilter : 'none';
+          try {
+            var el = document.getElementById('player');
+            if (el) el.style.filter = currentBrightnessFilter;
+          } catch (_) {}
+        }
+
         function syncSeek(sec, shouldPlay) {
           var target = clampSec(sec);
           pendingStartSec = target;
           pendingShouldPlay = !!shouldPlay;
+          lastRemoteSeekAtMs = Date.now();
+          lastRemoteSeekTargetSec = target;
           if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
           if (playerReady && player && player.seekTo) {
             try {
@@ -647,7 +779,28 @@ internal fun buildYouTubeEmbedHtml(
           syncSeek(s, pendingShouldPlay);
         }
 
+        function csSetRate(rate) {
+          try {
+            var r = Number(rate);
+            if (!isFinite(r)) r = 1.0;
+            r = Math.max(0.92, Math.min(1.08, r));
+            if (playerReady && player && player.setPlaybackRate) {
+              player.setPlaybackRate(r);
+            }
+          } catch (_) {}
+        }
+
+        function csSetActive(active) {
+          hostActive = !!active;
+          if (!hostActive) {
+            csStopPoll();
+          } else {
+            csStartPollIfPlaying();
+          }
+        }
+
         function csPoll() {
+          if (!hostActive) return;
           if (playerReady && player && player.getPlayerState) {
             try {
               safeEmitState(player.getPlayerState());
@@ -656,6 +809,7 @@ internal fun buildYouTubeEmbedHtml(
         }
 
         function csStartPollIfPlaying() {
+          if (!hostActive) return;
           try {
             if (playerReady && player && player.getPlayerState && player.getPlayerState() === 1) {
               startPollLoop();

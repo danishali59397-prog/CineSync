@@ -109,6 +109,15 @@ enum class SyncEventType {
   USER_MOOD,
   SYNC_PULSE,
   CINEMA_FX,
+  SYNC_HEARTBEAT,
+  SYNC_STATE,
+  CLOCK_PING,
+  CLOCK_PONG,
+  SYNC_PREPARE,
+  SYNC_READY,
+  SYNC_GO,
+  SYNC_PAUSE,
+  SYNC_BUFFER_HOLD,
 }
 
 @Immutable
@@ -141,6 +150,12 @@ data class SyncEvent(
   val isTypingFlag: Boolean = false,
   val sceneTimestampMs: Long? = null,
   val effectName: String = "",
+  val playbackRate: Float = 1.0f,
+  val isBuffering: Boolean = false,
+  val syncEpoch: Long = 0L,
+  val t2Ms: Long = 0L,
+  val t3Ms: Long = 0L,
+  val t4Ms: Long = 0L,
 )
 
 enum class MessageStatus {
