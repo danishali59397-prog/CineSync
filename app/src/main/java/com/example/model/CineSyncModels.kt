@@ -160,6 +160,7 @@ data class SyncEvent(
   val t4Ms: Long = 0L,
   val actionSeq: Long = 0L,
   val originPeerId: String = "",
+  val sourcePageUrl: String = "",
 )
 
 enum class MessageStatus {
@@ -519,6 +520,7 @@ data class RoomSession(
   val controlPolicy: ControlPolicy = ControlPolicy.EVERYONE,
   val hostStreamMode: HostStreamMode = HostStreamMode.SYNC_ONLY,
   val streamQuality: StreamQualityPreset = StreamQualityPreset.SMOOTH_480P,
+  val fallbackSourcePageUrl: String = "",
 ) {
   companion object {
     const val DEFAULT_LAN_PORT = 45454

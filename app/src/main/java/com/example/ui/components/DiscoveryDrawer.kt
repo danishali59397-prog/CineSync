@@ -4,6 +4,13 @@ import android.content.Context
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -64,6 +72,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +84,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -93,31 +103,37 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.cinema.SmartMediaBrain
 import com.example.discovery.DISCOVERY_CATEGORIES
 import com.example.discovery.SongTitleDeduplicator
 import com.example.discovery.WebMovieAdBlocker
 import com.example.discovery.YouTubeDiscoveryClient
 import com.example.discovery.YouTubeVideoItem
+import com.example.flagship.DetectedStream
 import com.example.model.SharedQueueItem
 import com.example.model.WatchMode
 import com.example.player.SyncedWebPageHost
 import com.example.player.WebPageHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-private val DrawerBg = Color(0xE80C111C)
-private val HandleBg = Color(0xCC131926)
-private val IndigoBorder = Color(0x66818CF8)
+private val DrawerBg = Color(0xF50D0E14)
+private val HandleBg = Color(0xD9161822)
+private val HairlineBorder = Color(0x14FFFFFF)
+private val IndigoBorder = Color(0x55818CF8)
 private val IndigoAccent = Color(0xFF818CF8)
-private val CardBg = Color(0xFF131926)
-private val ActiveRowBg = Color(0xFF1E2942)
+private val CardBg = Color(0xFF161822)
+private val ActiveRowBg = Color(0xFF1E2235)
 private val TextPrimary = Color(0xFFF3F6FC)
 private val TextMuted = Color(0xFF94A3B8)
 private val EmeraldBadge = Color(0xFF10B981)
+private val ThumbPlaceholder = Color(0xFF1F2230)
+private val ThumbScrimBrush = Brush.verticalGradient(
+  colors = listOf(Color.Transparent, Color(0xB8000000)),
+)
 
 private const val DEFAULT_WEB_HOME_URL = "https://www.google.com"
 private const val DEFAULT_WEB_HOME_TITLE = "Google"
@@ -254,6 +270,9 @@ fun DiscoveryDrawerOverlay(
   onRemoveQueueItem: (String) -> Unit,
   onSyncWebPage: (url: String, title: String) -> Unit,
   onPlayDirectStream: (url: String, title: String) -> Unit,
+  onPlayDirectStreamMeta: (DetectedStream) -> Unit = { stream ->
+    onPlayDirectStream(stream.url, stream.title)
+  },
   sessionWebTabUrl: String = DEFAULT_WEB_HOME_URL,
   sessionWebTabState: Bundle? = null,
   onUpdateWebTabUrl: (String) -> Unit = {},
@@ -273,6 +292,7 @@ fun DiscoveryDrawerOverlay(
       onRemoveQueueItem = onRemoveQueueItem,
       onSyncWebPage = onSyncWebPage,
       onPlayDirectStream = onPlayDirectStream,
+      onPlayDirectStreamMeta = onPlayDirectStreamMeta,
       sessionWebTabUrl = sessionWebTabUrl,
       sessionWebTabState = sessionWebTabState,
       onUpdateWebTabUrl = onUpdateWebTabUrl,
@@ -334,6 +354,7 @@ private fun DiscoveryDrawerContent(
   onRemoveQueueItem: (String) -> Unit,
   onSyncWebPage: (url: String, title: String) -> Unit,
   onPlayDirectStream: (url: String, title: String) -> Unit,
+  onPlayDirectStreamMeta: (DetectedStream) -> Unit,
   sessionWebTabUrl: String,
   sessionWebTabState: Bundle?,
   onUpdateWebTabUrl: (String) -> Unit,
@@ -387,7 +408,9 @@ private fun DiscoveryDrawerContent(
     derivedStateOf { detectSmartLink(searchDraft.text) }
   }
 
-  var mixRefreshOffset by remember { mutableIntStateOf(0) }
+  // Dynamic per-open + manual refresh rotation seeds (RAM-only, never persisted)
+  val sessionOpenCount = remember { nextDiscoverySessionOpen() }
+  var manualRefreshCount by remember { mutableIntStateOf(0) }
 
   // Cancel any in-flight HTTP fetches cleanly when drawer closes/disposes
   DisposableEffect(Unit) {
@@ -399,18 +422,16 @@ private fun DiscoveryDrawerContent(
 
   fun loadVideos(reset: Boolean, pageToLoad: Int = 0, forceRefresh: Boolean = false) {
     val isCategoryFetch = activeSearchQuery.isBlank()
-    val effectivePage = if (forceRefresh && selectedCategory == "All" && isCategoryFetch) {
-      mixRefreshOffset += 1
-      mixRefreshOffset
-    } else if (selectedCategory == "All" && isCategoryFetch) {
-      pageToLoad + mixRefreshOffset
-    } else {
-      pageToLoad
+    if (forceRefresh && isCategoryFetch) {
+      manualRefreshCount += 1
     }
+    val capturedRefresh = manualRefreshCount
     val categoryKey = if (selectedCategory == "All") {
-      "All:$currentVideoId:${currentMediaTitle.trim().take(24)}:$mixRefreshOffset"
-    } else {
+      "All:$currentVideoId:${currentMediaTitle.trim().take(24)}:$sessionOpenCount:$capturedRefresh"
+    } else if (capturedRefresh == 0) {
       selectedCategory
+    } else {
+      "$selectedCategory:$capturedRefresh"
     }
 
     if (reset) {
@@ -418,7 +439,7 @@ private fun DiscoveryDrawerContent(
       isLoadingMore = false
       if (!forceRefresh && isCategoryFetch && pageToLoad == 0) {
         val rawCached = categoryCache[categoryKey]
-          ?: client.getCachedCategory(selectedCategory)
+          ?: if (capturedRefresh == 0) client.getCachedCategory(selectedCategory) else null
         val cached = if (selectedCategory == "All" && !rawCached.isNullOrEmpty()) {
           val cleanTitle = currentMediaTitle.trim()
           rawCached.filter { item ->
@@ -430,7 +451,7 @@ private fun DiscoveryDrawerContent(
         }
         if (!cached.isNullOrEmpty()) {
           categoryCache[categoryKey] = cached
-          videos = cached
+          videos = cached.distinctBy { it.videoId }
           currentPage = 0
           endReached = false
           isLoading = false
@@ -468,9 +489,15 @@ private fun DiscoveryDrawerContent(
             capturedCategory == "All" -> client.fetchDiverseForYou(
               excludeVideoId = capturedVideoId,
               excludeTitle = capturedTitle,
-              page = effectivePage,
+              page = pageToLoad,
+              sessionOpenCount = sessionOpenCount,
+              manualRefreshCount = capturedRefresh,
             )
-            else -> client.fetchCategory(capturedCategory, pageToLoad)
+            else -> client.fetchCategory(
+              category = capturedCategory,
+              page = pageToLoad,
+              refreshSeed = capturedRefresh + sessionOpenCount,
+            )
           }
         }
         if (token != activeRequestToken) return@launch
@@ -487,14 +514,15 @@ private fun DiscoveryDrawerContent(
         } else {
           timedResult.onSuccess { fetched ->
             if (reset) {
-              videos = fetched
+              val deduped = fetched.distinctBy { it.videoId }
+              videos = deduped
               currentPage = pageToLoad
-              endReached = fetched.isEmpty()
-              if (fetched.isNotEmpty() && capturedQuery.isBlank() && pageToLoad == 0) {
-                categoryCache[capturedCategoryKey] = fetched
-                client.putCachedCategory(capturedCategory, fetched)
+              endReached = deduped.isEmpty()
+              if (deduped.isNotEmpty() && capturedQuery.isBlank() && pageToLoad == 0) {
+                categoryCache[capturedCategoryKey] = deduped
+                if (capturedRefresh == 0) client.putCachedCategory(capturedCategory, deduped)
               }
-              errorText = if (fetched.isEmpty()) "No videos found. Tap to retry." else null
+              errorText = if (deduped.isEmpty()) "No videos found. Tap to retry." else null
             } else {
               val existingIds = videos.mapTo(HashSet()) { it.videoId }
               val uniqueNew = fetched.filter { existingIds.add(it.videoId) }
@@ -593,14 +621,24 @@ private fun DiscoveryDrawerContent(
             DiscoveryTab.UP_NEXT -> "Up Next (${sharedQueue.size})"
             DiscoveryTab.WEB -> "Web"
           }
+          val tabBg by animateColorAsState(
+            targetValue = if (isSelected) IndigoAccent.copy(alpha = 0.24f) else CardBg,
+            animationSpec = tween(durationMillis = 160),
+            label = "discovery_tab_bg",
+          )
+          val tabBorder by animateColorAsState(
+            targetValue = if (isSelected) IndigoAccent else HairlineBorder,
+            animationSpec = tween(durationMillis = 160),
+            label = "discovery_tab_border",
+          )
           Box(
             modifier = Modifier
               .height(30.dp)
               .clip(RoundedCornerShape(15.dp))
-              .background(if (isSelected) IndigoAccent.copy(alpha = 0.26f) else CardBg)
+              .background(tabBg)
               .border(
-                width = 0.8.dp,
-                color = if (isSelected) IndigoAccent else Color.White.copy(alpha = 0.12f),
+                width = 1.dp,
+                color = tabBorder,
                 shape = RoundedCornerShape(15.dp),
               )
               .clickable { selectedTab = tab }
@@ -923,6 +961,7 @@ private fun DiscoveryDrawerContent(
           onSaveSessionState = onSaveWebTabState,
           onSyncWebPage = onSyncWebPage,
           onPlayDirectStream = onPlayDirectStream,
+          onPlayDirectStreamMeta = onPlayDirectStreamMeta,
           modifier = Modifier.weight(1f),
         )
       }
@@ -979,14 +1018,24 @@ private fun ForYouTabContent(
           key = { idx, cat -> "cat_${idx}_$cat" },
         ) { _, cat ->
           val active = activeSearchQuery.isBlank() && selectedCategory == cat
+          val chipBg by animateColorAsState(
+            targetValue = if (active) IndigoAccent else CardBg,
+            animationSpec = tween(durationMillis = 160),
+            label = "category_chip_bg",
+          )
+          val chipBorder by animateColorAsState(
+            targetValue = if (active) IndigoAccent else HairlineBorder,
+            animationSpec = tween(durationMillis = 160),
+            label = "category_chip_border",
+          )
           Box(
             modifier = Modifier
               .minimumInteractiveComponentSize()
               .clip(RoundedCornerShape(16.dp))
-              .background(if (active) IndigoAccent else CardBg)
+              .background(chipBg)
               .border(
-                width = 0.7.dp,
-                color = if (active) IndigoAccent else Color.White.copy(alpha = 0.14f),
+                width = 1.dp,
+                color = chipBorder,
                 shape = RoundedCornerShape(16.dp),
               )
               .clickable { onSelectCategory(cat) }
@@ -1017,44 +1066,68 @@ private fun ForYouTabContent(
 
     when {
       isLoading -> {
+        val shimmerTransition = rememberInfiniteTransition(label = "yt_shimmer")
+        val shimmerAlpha by shimmerTransition.animateFloat(
+          initialValue = 0.35f,
+          targetValue = 0.78f,
+          animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+          ),
+          label = "yt_shimmer_alpha",
+        )
         Column(
           modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 10.dp, vertical = 8.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           repeat(5) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(CardBg)
-                .padding(6.dp),
+                .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp))
+                .padding(8.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Box(
                 modifier = Modifier
-                  .width(88.dp)
-                  .height(50.dp)
-                  .clip(RoundedCornerShape(8.dp))
-                  .background(Color.White.copy(alpha = 0.08f)),
+                  .width(128.dp)
+                  .height(72.dp)
+                  .graphicsLayer { alpha = shimmerAlpha }
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(ThumbPlaceholder),
               )
               Spacer(Modifier.width(10.dp))
-              Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
                 Box(
                   modifier = Modifier
-                    .fillMaxWidth(0.78f)
+                    .fillMaxWidth(0.9f)
                     .height(12.dp)
+                    .graphicsLayer { alpha = shimmerAlpha }
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.08f)),
+                    .background(Color.White.copy(alpha = 0.12f)),
                 )
                 Box(
                   modifier = Modifier
-                    .fillMaxWidth(0.45f)
-                    .height(10.dp)
+                    .fillMaxWidth(0.65f)
+                    .height(12.dp)
+                    .graphicsLayer { alpha = shimmerAlpha }
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.05f)),
+                    .background(Color.White.copy(alpha = 0.09f)),
+                )
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth(0.42f)
+                    .height(10.dp)
+                    .graphicsLayer { alpha = shimmerAlpha }
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.White.copy(alpha = 0.06f)),
                 )
               }
             }
@@ -1093,16 +1166,18 @@ private fun ForYouTabContent(
         }
       }
       else -> {
+        val uniqueVideos = remember(videos) { videos.distinctBy { it.videoId } }
         LazyColumn(
           state = listState,
           modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          itemsIndexed(
-            items = videos,
-            key = { idx, item -> "yt_${idx}_${item.videoId}" },
-          ) { _, item ->
+          items(
+            items = uniqueVideos,
+            key = { item -> item.videoId },
+            contentType = { "yt_card" },
+          ) { item ->
             val isActive = item.videoId == currentVideoId
             YouTubeSuggestionRow(
               item = item,
@@ -1112,7 +1187,7 @@ private fun ForYouTabContent(
             )
           }
           if (isLoadingMore && hasMorePages) {
-            item(key = "loading_more_footer") {
+            item(key = "loading_more_footer", contentType = "footer") {
               Box(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -1140,46 +1215,58 @@ private fun YouTubeSuggestionRow(
   onPlay: () -> Unit,
   onQueue: () -> Unit,
 ) {
+  val context = LocalContext.current
   val safeDuration = item.durationText.takeIf { it.isNotBlank() && !it.contains("ago", ignoreCase = true) }.orEmpty()
-  val metaParts = listOfNotNull(
-    item.channel.takeIf { it.isNotBlank() },
-  )
+  val imageRequest = remember(context, item.thumbnailUrl) {
+    ImageRequest.Builder(context)
+      .data(item.thumbnailUrl)
+      .size(320, 180)
+      .crossfade(120)
+      .build()
+  }
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(10.dp))
+      .clip(RoundedCornerShape(14.dp))
       .background(if (isPlaying) ActiveRowBg else CardBg)
       .border(
-        width = if (isPlaying) 1.dp else 0.5.dp,
-        color = if (isPlaying) IndigoAccent else Color.White.copy(alpha = 0.06f),
-        shape = RoundedCornerShape(10.dp),
+        width = 1.dp,
+        color = if (isPlaying) IndigoAccent else HairlineBorder,
+        shape = RoundedCornerShape(14.dp),
       )
       .clickable(onClick = onPlay)
-      .padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
+      .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    // 88x50 thumbnail with REAL duration pill badge ONLY
+    // 128x72 16:9 thumbnail with dark bottom gradient scrim + REAL duration pill ONLY
     Box(
       modifier = Modifier
-        .width(88.dp)
-        .height(50.dp)
-        .clip(RoundedCornerShape(8.dp))
-        .background(Color.Black),
+        .width(128.dp)
+        .height(72.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(ThumbPlaceholder),
     ) {
       AsyncImage(
-        model = item.thumbnailUrl,
+        model = imageRequest,
         contentDescription = item.title,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
+      )
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(28.dp)
+          .align(Alignment.BottomCenter)
+          .background(ThumbScrimBrush),
       )
       if (safeDuration.isNotBlank()) {
         Box(
           modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(3.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (item.isLive) Color(0xDCBE123C) else Color.Black.copy(alpha = 0.85f))
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+            .padding(5.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (item.isLive) Color(0xE0BE123C) else Color.Black.copy(alpha = 0.86f))
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
         ) {
           Text(
             text = safeDuration,
@@ -1194,10 +1281,10 @@ private fun YouTubeSuggestionRow(
         Box(
           modifier = Modifier
             .align(Alignment.TopStart)
-            .padding(3.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(IndigoAccent.copy(alpha = 0.92f))
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+            .padding(5.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(IndigoAccent.copy(alpha = 0.94f))
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
         ) {
           Text(
             text = "Playing",
@@ -1209,49 +1296,73 @@ private fun YouTubeSuggestionRow(
       }
     }
 
-    Spacer(Modifier.width(8.dp))
+    Spacer(Modifier.width(10.dp))
 
-    Column(modifier = Modifier.weight(1f)) {
+    Column(
+      modifier = Modifier.weight(1f),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
       Text(
         text = item.title,
         color = TextPrimary,
-        fontSize = 13.sp,
+        fontSize = 12.8.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.SemiBold,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
-      Spacer(Modifier.height(2.dp))
-      Text(
-        text = metaParts.joinToString(" • "),
-        color = TextMuted,
-        fontSize = 11.sp,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
+      if (item.channel.isNotBlank()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Box(
+            modifier = Modifier
+              .size(5.dp)
+              .clip(CircleShape)
+              .background(if (isPlaying) IndigoAccent else TextMuted.copy(alpha = 0.65f)),
+          )
+          Spacer(Modifier.width(5.dp))
+          Text(
+            text = item.channel,
+            color = TextMuted,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
     }
 
-    IconButton(
-      onClick = onPlay,
-      modifier = Modifier.size(48.dp),
-    ) {
-      Icon(
-        imageVector = Icons.Filled.PlayArrow,
-        contentDescription = "Play now",
-        tint = if (isPlaying) IndigoAccent else TextPrimary,
-        modifier = Modifier.size(20.dp),
-      )
+    IconButton(onClick = onPlay) {
+      Box(
+        modifier = Modifier
+          .size(32.dp)
+          .clip(CircleShape)
+          .background(if (isPlaying) IndigoAccent else IndigoAccent.copy(alpha = 0.88f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Filled.PlayArrow,
+          contentDescription = "Play now",
+          tint = Color.White,
+          modifier = Modifier.size(18.dp),
+        )
+      }
     }
-    IconButton(
-      onClick = onQueue,
-      modifier = Modifier.size(48.dp),
-    ) {
-      Icon(
-        imageVector = Icons.Filled.Add,
-        contentDescription = "Add to room queue",
-        tint = TextMuted,
-        modifier = Modifier.size(19.dp),
-      )
+    IconButton(onClick = onQueue) {
+      Box(
+        modifier = Modifier
+          .size(32.dp)
+          .clip(CircleShape)
+          .background(Color.White.copy(alpha = 0.05f))
+          .border(1.dp, HairlineBorder, CircleShape),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Filled.Add,
+          contentDescription = "Add to room queue",
+          tint = TextPrimary,
+          modifier = Modifier.size(17.dp),
+        )
+      }
     }
   }
 }
@@ -1373,6 +1484,7 @@ private fun WebMovieBrowserTab(
   onSaveSessionState: (Bundle) -> Unit,
   onSyncWebPage: (url: String, title: String) -> Unit,
   onPlayDirectStream: (url: String, title: String) -> Unit,
+  onPlayDirectStreamMeta: (DetectedStream) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val handle = remember { WebPageHandle() }
@@ -1381,6 +1493,7 @@ private fun WebMovieBrowserTab(
   var currentTitle by remember { mutableStateOf(DEFAULT_WEB_HOME_TITLE) }
   var urlDraft by remember { mutableStateOf(TextFieldValue(initialUrl)) }
   var detectedStreamUrl by remember { mutableStateOf("") }
+  var detectedStreamMeta by remember { mutableStateOf<DetectedStream?>(null) }
 
   fun navigateTo(raw: String) {
     val clean = normalizeWebUrl(raw)
@@ -1388,6 +1501,7 @@ private fun WebMovieBrowserTab(
     currentUrl = clean
     urlDraft = TextFieldValue(clean)
     detectedStreamUrl = ""
+    detectedStreamMeta = null
     onUpdateSessionUrl(clean)
     handle.forceLoadUrl(clean)
   }
@@ -1520,10 +1634,17 @@ private fun WebMovieBrowserTab(
           .clip(RoundedCornerShape(10.dp))
           .background(EmeraldBadge)
           .clickable {
-            onPlayDirectStream(
-              detectedStreamUrl,
-              currentTitle.ifBlank { "Web Stream" },
-            )
+            val meta = detectedStreamMeta
+            if (meta != null) {
+              onPlayDirectStreamMeta(
+                meta.copy(title = currentTitle.ifBlank { meta.title.ifBlank { "Web Stream" } }),
+              )
+            } else {
+              onPlayDirectStream(
+                detectedStreamUrl,
+                currentTitle.ifBlank { "Web Stream" },
+              )
+            }
           }
           .padding(vertical = 7.dp)
           .testTag("web_tab_play_stream_btn"),
@@ -1558,11 +1679,21 @@ private fun WebMovieBrowserTab(
       onDirectStreamDetected = { streamUrl ->
         detectedStreamUrl = streamUrl
       },
+      onDirectStreamDetectedMeta = { stream ->
+        detectedStreamUrl = stream.url
+        detectedStreamMeta = stream
+      },
       modifier = Modifier
         .weight(1f)
         .fillMaxWidth(),
     )
   }
+}
+
+private var discoverySessionOpenCounter: Int = 0
+private fun nextDiscoverySessionOpen(): Int {
+  discoverySessionOpenCounter += 1
+  return discoverySessionOpenCounter
 }
 
 private fun YouTubeVideoItem.toQueueItem(): SharedQueueItem = SharedQueueItem(

@@ -37,23 +37,195 @@ data class YouTubeVideoItem(
  * items per channel so suggestions never collapse into one repetitive genre or artist.
  */
 object DiscoveryMixBuilder {
-  val DIVERSE_FOR_YOU_BUCKETS: List<String> = listOf(
-    "latest hindi punjabi songs",
-    "new hindi dubbed full movie",
-    "best hindi comedy scene",
-    "doraemon hindi episode",
-    "trending videos india",
-    "viral entertainment clips",
-    "lofi chill mashup songs",
+  private val seenLock = Any()
+  private val sessionSeenVideoIds = LinkedHashSet<String>()
+  private const val MAX_SESSION_SEEN = 300
+
+  val CATEGORY_QUERY_POOLS: Map<String, List<String>> = mapOf(
+    "All" to listOf(
+      "trending music pakistan india 2026 2027",
+      "latest bollywood punjabi hit songs",
+      "new south indian hindi dubbed full movie",
+      "viral comedy clips hindi urdu",
+      "nostalgic evergreen hindi songs hits",
+      "latest movie trailer hindi 2026 2027",
+      "trending pakistani drama ost scenes",
+      "best standup comedy hindi urdu",
+      "popular travel food vlogs pakistan india",
+      "coke studio pakistan live acoustic hits",
+    ),
+    "Songs" to listOf(
+      "latest bollywood romantic songs 2026 2027",
+      "new punjabi songs official video",
+      "coke studio pakistan best acoustic songs",
+      "arijit singh atif aslam love songs",
+      "ap dhillon talha anjum hit tracks",
+      "hindi party dance songs mix",
+      "late night lofi hindi songs slow reverb",
+      "evergreen 2000s bollywood hits",
+      "trending indie urdu hindi songs",
+    ),
+    "Movies" to listOf(
+      "south indian hindi dubbed full movie",
+      "new bollywood full movie hd",
+      "punjabi comedy full movie",
+      "action thriller hindi dubbed full movie",
+      "bollywood comedy full movie",
+      "horror hindi dubbed full movie",
+      "mystery suspense thriller hindi full movie",
+      "superhit romantic hindi full movie",
+      "classic family drama full movie hindi",
+    ),
+    "Cartoons" to listOf(
+      "doraemon new episode in hindi",
+      "shinchan funny episode hindi",
+      "oggy and the cockroaches hindi episode",
+      "tom and jerry classic episodes",
+      "motu patlu latest episode hindi",
+      "ben 10 classic hindi episode",
+      "chhota bheem hindi full episode",
+      "mr bean cartoon funny episode",
+    ),
+    "Comedy" to listOf(
+      "kapil sharma show best comedy clips",
+      "bollywood iconic comedy movie scenes",
+      "pakistani stage comedy funny clips",
+      "hindi standup comedy viral set",
+      "hera pheri welcome comedy scenes",
+      "viral funny skits urdu hindi",
+      "best prank comedy videos pakistan india",
+      "punjabi comedy movie funny scenes",
+    ),
+    "Lofi" to listOf(
+      "hindi lofi chill beats study night",
+      "punjabi lofi sad vibes mix",
+      "arijit singh lofi slow reverb",
+      "atif aslam acoustic lofi mix",
+      "rainy night bollywood lofi playlist",
+      "urdu indie chill lofi songs",
+      "90s bollywood lofi mashup",
+      "peaceful instrumental flute lofi",
+    ),
+    "Trending" to listOf(
+      "trending now pakistan youtube",
+      "trending videos india today",
+      "viral entertainment clips today",
+      "new official music videos trending",
+      "top movie trailers trending hindi",
+      "trending comedy clips this week",
+      "viral cricket highlights moments",
+      "popular podcast clips hindi urdu",
+    ),
   )
 
-  fun selectRotatingBuckets(pageIndex: Int, bucketCount: Int = 4): List<String> {
-    val total = DIVERSE_FOR_YOU_BUCKETS.size
-    val safeCount = bucketCount.coerceIn(1, total)
-    val start = ((pageIndex * 2) % total + total) % total
-    return List(safeCount) { offset ->
-      DIVERSE_FOR_YOU_BUCKETS[(start + offset) % total]
+  val DIVERSE_FOR_YOU_BUCKETS: List<String> = CATEGORY_QUERY_POOLS["All"].orEmpty()
+
+  fun currentDayOfYear(): Int =
+    runCatching { java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR) }.getOrDefault(1)
+
+  /** Dynamic seed combining calendar day, session open count, and manual refresh count. */
+  fun computeSeed(
+    dayOfYear: Int,
+    sessionOpenCount: Int = 0,
+    manualRefreshCount: Int = 0,
+  ): Int = kotlin.math.abs(dayOfYear * 31 + sessionOpenCount * 7 + manualRefreshCount * 3)
+
+  /** Selects [count] distinct rotating queries from the specified category pool. */
+  fun selectCategoryQueries(
+    category: String,
+    seed: Int,
+    count: Int = 2,
+  ): List<String> {
+    val pool = CATEGORY_QUERY_POOLS[category.trim()] ?: DIVERSE_FOR_YOU_BUCKETS
+    val total = pool.size
+    if (total == 0) return emptyList()
+    val safeCount = count.coerceIn(1, total)
+    val start = ((seed % total) + total) % total
+    // Use coprime stride (1 or 3 depending on pool size) so consecutive picks come from varied topics
+    val stride = if (total > 4 && total % 3 != 0) 3 else 1
+    val picked = LinkedHashSet<String>(safeCount)
+    var idx = start
+    while (picked.size < safeCount) {
+      picked.add(pool[idx % total])
+      idx += stride
     }
+    return picked.toList()
+  }
+
+  fun selectRotatingBuckets(
+    pageIndex: Int,
+    bucketCount: Int = 2,
+    dayOfYear: Int = currentDayOfYear(),
+    sessionOpenCount: Int = 0,
+    manualRefreshCount: Int = 0,
+  ): List<String> {
+    val seed = computeSeed(dayOfYear, sessionOpenCount, manualRefreshCount) + pageIndex * 2
+    return selectCategoryQueries("All", seed = seed, count = bucketCount)
+  }
+
+  /** RAM-only seen ID tracking — never written to disk; cleared on room exit. */
+  fun markSessionSeen(ids: Collection<String>) {
+    if (ids.isEmpty()) return
+    synchronized(seenLock) {
+      for (raw in ids) {
+        val id = raw.trim()
+        if (id.isNotEmpty()) {
+          sessionSeenVideoIds.add(id)
+        }
+      }
+      while (sessionSeenVideoIds.size > MAX_SESSION_SEEN) {
+        val it = sessionSeenVideoIds.iterator()
+        if (it.hasNext()) {
+          it.next()
+          it.remove()
+        }
+      }
+    }
+  }
+
+  fun snapshotSessionSeen(): Set<String> = synchronized(seenLock) {
+    LinkedHashSet(sessionSeenVideoIds)
+  }
+
+  fun clearSessionSeen() {
+    synchronized(seenLock) {
+      sessionSeenVideoIds.clear()
+    }
+  }
+
+  /**
+   * Prioritizes unseen video IDs (RAM-only) while deduplicating videoIds and capping
+   * repeats per channel to [maxPerChannel]. Falls back to seen IDs only if unseen pool is small.
+   */
+  fun prioritizeUnseenAndCapChannels(
+    items: List<YouTubeVideoItem>,
+    seenIds: Set<String> = snapshotSessionSeen(),
+    excludeVideoId: String = "",
+    maxPerChannel: Int = 2,
+    maxItems: Int = 20,
+  ): List<YouTubeVideoItem> {
+    if (items.isEmpty() || maxItems <= 0) return emptyList()
+    val deduped = HashSet<String>()
+    if (excludeVideoId.isNotBlank()) deduped.add(excludeVideoId)
+    val unseen = ArrayList<YouTubeVideoItem>()
+    val alreadySeen = ArrayList<YouTubeVideoItem>()
+    for (item in items) {
+      val id = item.videoId.trim()
+      if (id.isEmpty() || !deduped.add(id)) continue
+      if (id in seenIds) alreadySeen.add(item) else unseen.add(item)
+    }
+    val ordered = unseen + alreadySeen
+    val channelCounts = HashMap<String, Int>()
+    val out = ArrayList<YouTubeVideoItem>(maxItems)
+    for (item in ordered) {
+      if (out.size >= maxItems) break
+      val chKey = item.channel.trim().lowercase(Locale.US)
+      val count = if (chKey.isNotEmpty()) channelCounts[chKey] ?: 0 else 0
+      if (chKey.isNotEmpty() && count >= maxPerChannel) continue
+      out.add(item)
+      if (chKey.isNotEmpty()) channelCounts[chKey] = count + 1
+    }
+    return out
   }
 
   fun mixRoundRobin(

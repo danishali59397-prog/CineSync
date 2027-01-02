@@ -83,12 +83,12 @@ class FlagshipSyncEngineUnitTest {
   }
 
   @Test
-  fun bufferHold_preservesExactHoldPosAndExpiresAt6000ms() {
+  fun bufferHold_preservesExactHoldPosAndExpiresAt8000ms() {
     val engine = FlagshipSyncEngine()
     engine.enterBufferHold(epoch = 5L, holdPosMs = 245_800L, peerId = "peerB", nowMs = 20_000L)
     assertEquals(245_800L, engine.bufferHoldState?.holdPosMs)
-    assertFalse(engine.isBufferHoldExpired(25_999L))
-    assertTrue(engine.isBufferHoldExpired(26_000L))
+    assertFalse(engine.isBufferHoldExpired(27_999L))
+    assertTrue(engine.isBufferHoldExpired(28_000L))
 
     engine.clearBufferHold()
     assertNull(engine.bufferHoldState)

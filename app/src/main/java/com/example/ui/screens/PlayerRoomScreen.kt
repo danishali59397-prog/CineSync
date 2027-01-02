@@ -7,9 +7,12 @@ import android.graphics.Typeface
 import android.media.AudioManager
 import android.util.TypedValue
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.WebChromeClient
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -404,6 +407,9 @@ fun PlayerRoomScreen(
   onRemoveQueuedVideo: (String) -> Unit = onRemoveFromSharedQueue,
   onSyncWebPage: (String, String) -> Unit = { _, _ -> },
   onPlayDirectStream: (String, String) -> Unit = onPlayDiscoveryDirectLink,
+  onPlayDirectStreamMeta: (com.example.flagship.DetectedStream) -> Unit = { stream ->
+    onPlayDirectStream(stream.url, stream.title)
+  },
   // Pro Watch-Together Chat Props
   pinnedMessageId: String? = null,
   myMood: LiveMood? = null,
@@ -488,6 +494,19 @@ fun PlayerRoomScreen(
   var portraitHighlightId by remember { mutableStateOf<String?>(null) }
   var portraitShowNewMsgPill by remember { mutableStateOf(false) }
   var portraitTypingToast by remember { mutableStateOf<ChatMessage?>(null) }
+  var htmlFullscreenView by remember { mutableStateOf<View?>(null) }
+  var htmlFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+  BackHandler(enabled = htmlFullscreenView != null) {
+    val cb = htmlFullscreenCallback
+    htmlFullscreenView = null
+    htmlFullscreenCallback = null
+    runCatching { cb?.onCustomViewHidden() }
+    val activity = context as? Activity
+    if (activity != null && !isLandscape) {
+      activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+      WindowCompat.getInsetsController(activity.window, view).show(WindowInsetsCompat.Type.systemBars())
+    }
+  }
   var cachedPortraitContainerHeight by remember { mutableStateOf(0.dp) }
   var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var isAutoDimmed by remember { mutableStateOf(false) }
@@ -733,12 +752,21 @@ fun PlayerRoomScreen(
     Column(modifier = Modifier.fillMaxSize()) {
       key("persistent_video_surface") {
         val videoBoxModifier = if (!isFullscreenOrPip) {
-          Modifier
-            .fillMaxWidth()
-            .padding(top = videoTopPadding)
-            .height(portraitVideoHeight)
-            .background(ComposeColor.Black)
-            .onSizeChanged { containerSize = it }
+          if (session.watchMode == WatchMode.WEB_PAGE) {
+            Modifier
+              .fillMaxWidth()
+              .padding(top = videoTopPadding)
+              .aspectRatio(16f / 9f)
+              .background(ComposeColor.Black)
+              .onSizeChanged { containerSize = it }
+          } else {
+            Modifier
+              .fillMaxWidth()
+              .padding(top = videoTopPadding)
+              .height(portraitVideoHeight)
+              .background(ComposeColor.Black)
+              .onSizeChanged { containerSize = it }
+          }
         } else {
           Modifier
             .fillMaxSize()
@@ -782,9 +810,16 @@ fun PlayerRoomScreen(
               url = session.mediaRef,
               handle = syncedWebPageHandle,
               showReloadPill = true,
+              isFullscreen = isFullscreenOrPip,
+              enableCinemaVideoLock = true,
               wipeOnDispose = true,
-              onDirectStreamDetected = { streamUrl ->
-                onPlayDirectStream(streamUrl, session.mediaTitle.ifBlank { "Web Stream" })
+              onToggleFullscreen = onToggleFullscreen,
+              onCustomFullscreenViewChanged = { fsView, cb ->
+                htmlFullscreenView = fsView
+                htmlFullscreenCallback = cb
+              },
+              onDirectStreamDetectedMeta = { stream ->
+                onPlayDirectStreamMeta(stream)
               },
               onVideoSyncEvent = onWebPageVideoSyncEvent,
               modifier = Modifier.fillMaxSize(),
@@ -2615,6 +2650,10 @@ fun PlayerRoomScreen(
         showDiscoveryDrawer = false
         onPlayDirectStream(url, title)
       },
+      onPlayDirectStreamMeta = { stream ->
+        showDiscoveryDrawer = false
+        onPlayDirectStreamMeta(stream)
+      },
       sessionWebTabUrl = sessionWebTabUrl,
       sessionWebTabState = sessionWebTabState,
       onUpdateWebTabUrl = onUpdateWebTabUrl,
@@ -2649,6 +2688,31 @@ fun PlayerRoomScreen(
           portraitEditingMessage = null
         },
       )
+    }
+
+    // HTML5 native fullscreen view (e.g. HDPlay4u [ ] button) mounted edge-to-edge BELOW translucent chat toast
+    val activeHtmlFsView = htmlFullscreenView
+    if (activeHtmlFsView != null) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(ComposeColor.Black),
+      ) {
+        AndroidView(
+          modifier = Modifier.fillMaxSize(),
+          factory = { activeHtmlFsView },
+        )
+        if (!showChatDrawer) {
+          ChatCornerToast(
+            message = latestToastMessage,
+            onClick = onToggleChat,
+            isFullscreenTranslucent = true,
+            modifier = Modifier
+              .align(Alignment.BottomEnd)
+              .padding(end = 16.dp, bottom = 28.dp),
+          )
+        }
+      }
     }
 
     // Isolated full-screen non-blocking Cinema FX overlay (composes nothing when idle)

@@ -429,44 +429,73 @@ class YouTubeDiscoveryClient(
     }
   }
 
-  suspend fun fetchCategory(category: String, page: Int = 0): Result<List<YouTubeVideoItem>> {
-    val cacheKey = "cat:${category.lowercase(Locale.US)}:$page"
-    getCached(cacheKey)?.let { return Result.success(it) }
-    val baseQuery = when (category) {
-      "Movies" -> "new hindi dubbed full movie"
-      "Songs" -> "latest hindi punjabi songs"
-      "Cartoons" -> "doraemon hindi episode"
-      "Comedy" -> "best hindi comedy scene"
-      "Lofi" -> "lofi chill beats hindi"
-      "Trending" -> "trending videos india"
-      else -> "latest trending videos"
-    }
-    return fetchSearch(baseQuery, page).onSuccess { items ->
-      if (items.isNotEmpty()) {
-        putCached(cacheKey, items)
-        if (page == 0) putCachedCategory(category, items)
+  suspend fun fetchCategory(
+    category: String,
+    page: Int = 0,
+    refreshSeed: Int = 0,
+  ): Result<List<YouTubeVideoItem>> = coroutineScope {
+    val day = DiscoveryMixBuilder.currentDayOfYear()
+    val seed = DiscoveryMixBuilder.computeSeed(day, sessionOpenCount = 0, manualRefreshCount = refreshSeed) + page * 2
+    val cacheKey = "cat:${category.lowercase(Locale.US)}:$page:$seed"
+    getCached(cacheKey)?.let { return@coroutineScope Result.success(it) }
+    val queries = DiscoveryMixBuilder.selectCategoryQueries(category, seed = seed, count = 2)
+    val deferred = queries.mapIndexed { idx, q ->
+      async(Dispatchers.IO) {
+        fetchSearch(q, page = (page + idx) % 2).getOrDefault(emptyList())
       }
+    }
+    val rawBuckets = deferred.awaitAll()
+    val mixed = DiscoveryMixBuilder.mixRoundRobin(
+      buckets = rawBuckets,
+      excludeVideoId = "",
+      maxItems = PAGE_SIZE,
+      maxConsecutiveSameChannel = 1,
+      maxPerChannel = 2,
+      rotateSeed = seed,
+    )
+    val prioritized = DiscoveryMixBuilder.prioritizeUnseenAndCapChannels(
+      items = mixed,
+      maxPerChannel = 2,
+      maxItems = PAGE_SIZE,
+    )
+    if (prioritized.isNotEmpty()) {
+      DiscoveryMixBuilder.markSessionSeen(prioritized.map { it.videoId })
+      putCached(cacheKey, prioritized)
+      if (page == 0) putCachedCategory(category, prioritized)
+      Result.success(prioritized)
+    } else {
+      Result.failure(IllegalStateException("Empty category feed"))
     }
   }
 
   /**
-   * Fetches a diverse mix across 4 rotating distinct queries (songs, movies, comedy, cartoons,
-   * trending, viral clips, lofi) in parallel, interleaved round-robin with channel caps and
-   * strict exclusion of the currently playing videoId & title (blocks remixes/slowed+reverb).
+   * Fetches a diverse mix across 2 rotating distinct queries in parallel using dynamic seed
+   * (dayOfYear + sessionOpenCount + manualRefreshCount), interleaved round-robin with RAM-only
+   * unseen prioritization and channel caps (max 2 per channel).
    */
   suspend fun fetchDiverseForYou(
     excludeVideoId: String,
     excludeTitle: String = "",
     page: Int = 0,
     maxItems: Int = PAGE_SIZE,
+    sessionOpenCount: Int = 0,
+    manualRefreshCount: Int = 0,
   ): Result<List<YouTubeVideoItem>> = coroutineScope {
-    val cacheKey = "mix:$excludeVideoId:${excludeTitle.trim().take(24)}:$page"
+    val day = DiscoveryMixBuilder.currentDayOfYear()
+    val seed = DiscoveryMixBuilder.computeSeed(day, sessionOpenCount, manualRefreshCount) + page * 2
+    val cacheKey = "mix:$excludeVideoId:${excludeTitle.trim().take(24)}:$page:$seed"
     getCached(cacheKey)?.let { return@coroutineScope Result.success(it) }
 
-    val bucketQueries = DiscoveryMixBuilder.selectRotatingBuckets(pageIndex = page, bucketCount = 4)
+    val bucketQueries = DiscoveryMixBuilder.selectRotatingBuckets(
+      pageIndex = page,
+      bucketCount = 2,
+      dayOfYear = day,
+      sessionOpenCount = sessionOpenCount,
+      manualRefreshCount = manualRefreshCount,
+    )
     val deferredBuckets = bucketQueries.mapIndexed { idx, query ->
       async(Dispatchers.IO) {
-        fetchSearch(query, page = (page + idx) % 3).getOrDefault(emptyList())
+        fetchSearch(query, page = (page + idx) % 2).getOrDefault(emptyList())
       }
     }
     val rawBuckets = deferredBuckets.awaitAll()
@@ -474,15 +503,22 @@ class YouTubeDiscoveryClient(
       buckets = rawBuckets,
       excludeVideoId = excludeVideoId,
       excludeTitle = excludeTitle,
-      maxItems = maxItems,
+      maxItems = maxItems + 6,
       maxConsecutiveSameChannel = 1,
       maxPerChannel = 2,
-      rotateSeed = page,
+      rotateSeed = seed,
     )
-    if (mixed.isNotEmpty()) {
-      putCached(cacheKey, mixed)
-      if (page == 0) putCachedCategory("All", mixed)
-      Result.success(mixed)
+    val prioritized = DiscoveryMixBuilder.prioritizeUnseenAndCapChannels(
+      items = mixed,
+      excludeVideoId = excludeVideoId,
+      maxPerChannel = 2,
+      maxItems = maxItems,
+    )
+    if (prioritized.isNotEmpty()) {
+      DiscoveryMixBuilder.markSessionSeen(prioritized.map { it.videoId })
+      putCached(cacheKey, prioritized)
+      if (page == 0) putCachedCategory("All", prioritized)
+      Result.success(prioritized)
     } else {
       Result.failure(IllegalStateException("Empty diverse feed"))
     }
@@ -554,8 +590,8 @@ class YouTubeDiscoveryClient(
     }
     private val sharedHttpClient: OkHttpClient by lazy {
       OkHttpClient.Builder()
-        .connectTimeout(5_000L, TimeUnit.MILLISECONDS)
-        .readTimeout(6_000L, TimeUnit.MILLISECONDS)
+        .connectTimeout(4_500L, TimeUnit.MILLISECONDS)
+        .readTimeout(5_500L, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
     }

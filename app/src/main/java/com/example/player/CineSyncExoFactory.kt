@@ -12,9 +12,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.example.model.SubtitleConfig
 import com.example.model.TrackItem
@@ -35,6 +37,8 @@ object CineSyncExoFactory {
     context: Context,
     slowNetAntiBuffer: Boolean = false,
     useLanDataSource: Boolean = false,
+    streamHeaders: Map<String, String> = emptyMap(),
+    userAgent: String = "",
   ): ExoPlayer {
     val playbackMs = if (slowNetAntiBuffer) 4_000 else 1_200
     val rebufferMs = if (slowNetAntiBuffer) 6_500 else 2_500
@@ -76,10 +80,25 @@ object CineSyncExoFactory {
 
     if (useLanDataSource) {
       builder.setMediaSourceFactory(
-        androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+        DefaultMediaSourceFactory(
           com.example.stream.LanMovieDataSource.Factory(),
         ),
       )
+    } else if (streamHeaders.isNotEmpty() || userAgent.isNotBlank()) {
+      val cleanHeaders = streamHeaders.filterValues { it.isNotBlank() }
+      val httpFactory = DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(8_000)
+        .setReadTimeoutMs(10_000)
+      val ua = userAgent.ifBlank { cleanHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value.orEmpty() }
+      if (ua.isNotBlank()) {
+        httpFactory.setUserAgent(ua)
+      }
+      val nonUaHeaders = cleanHeaders.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+      if (nonUaHeaders.isNotEmpty()) {
+        httpFactory.setDefaultRequestProperties(nonUaHeaders)
+      }
+      builder.setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
     }
 
     return builder

@@ -13,10 +13,21 @@ data class DetectedStream(
   val url: String,
   val isHls: Boolean,
   val referer: String = "",
+  val origin: String = "",
   val userAgent: String = "",
   val cookie: String = "",
   val title: String = "",
-)
+  val sourcePageUrl: String = "",
+) {
+  /** Builds safe HTTP request headers for ExoPlayer DefaultHttpDataSource. */
+  fun toHttpHeadersMap(): Map<String, String> = buildMap {
+    if (referer.isNotBlank()) put("Referer", referer.trim())
+    val resolvedOrigin = origin.trim().ifBlank { PlaybackSourceRouter.originFromUrl(referer.ifBlank { sourcePageUrl }) }
+    if (resolvedOrigin.isNotBlank()) put("Origin", resolvedOrigin)
+    if (userAgent.isNotBlank()) put("User-Agent", userAgent.trim())
+    if (cookie.isNotBlank()) put("Cookie", cookie.trim())
+  }
+}
 
 /**
  * Filters intercepted WebView requests to detect playable `.m3u8` (HLS), `.mp4`, `.mkv`, and `.webm` streams
@@ -72,6 +83,10 @@ object StreamSnifferFilter {
       .firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
       ?.takeIf { it.isNotBlank() }
       ?: pageUrl.trim()
+    val origin = requestHeaders.entries
+      .firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+      ?.takeIf { it.isNotBlank() }
+      ?: PlaybackSourceRouter.originFromUrl(referer.ifBlank { pageUrl.trim() })
     val userAgent = requestHeaders.entries
       .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
       ?.takeIf { it.isNotBlank() }
@@ -90,9 +105,11 @@ object StreamSnifferFilter {
       url = cleanUrl,
       isHls = isHls,
       referer = referer,
+      origin = origin,
       userAgent = userAgent,
       cookie = cookie,
       title = label.take(64),
+      sourcePageUrl = pageUrl.trim(),
     )
   }
 }
@@ -320,6 +337,18 @@ object PlaybackSourceRouter {
   const val ERROR_CODE_PARSING_CONTAINER_MALFORMED = 3001
   const val ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED = 3003
   const val ERROR_CODE_IO_BAD_HTTP_STATUS = 2004
+  const val BUFFER_FALLBACK_TIMEOUT_MS = 8_000L
+
+  fun originFromUrl(rawUrl: String): String {
+    val clean = rawUrl.trim()
+    if (clean.isEmpty()) return ""
+    val schemeEnd = clean.indexOf("://")
+    if (schemeEnd <= 0) return ""
+    val pathStart = clean.indexOf('/', schemeEnd + 3)
+    val queryStart = clean.indexOf('?', schemeEnd + 3)
+    val end = listOf(pathStart, queryStart).filter { it > 0 }.minOrNull() ?: clean.length
+    return clean.substring(0, end)
+  }
 
   fun isHtmlWatchUrl(rawUrl: String): Boolean {
     val clean = rawUrl.trim()
@@ -342,6 +371,71 @@ object PlaybackSourceRouter {
     return errorCode == ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
       errorCode == ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
       errorCode == ERROR_CODE_IO_BAD_HTTP_STATUS
+  }
+
+  fun shouldAutoFallbackOnBufferTimeout(
+    isBuffering: Boolean,
+    bufferingElapsedMs: Long,
+    fallbackWebPageUrl: String,
+  ): Boolean {
+    if (!isBuffering || fallbackWebPageUrl.isBlank()) return false
+    return bufferingElapsedMs >= BUFFER_FALLBACK_TIMEOUT_MS
+  }
+}
+
+/**
+ * Pure-JVM state controller & CSS constants for the WEB_PAGE Cinema Video Lock feature.
+ * Auto-locks onto the active movie <video> / <iframe> once playback begins and lets users
+ * temporarily unlock back to raw Page mode to pick servers/episodes.
+ */
+class WebCinemaLockController {
+  var isVideoLocked: Boolean = false
+    private set
+  var userUnlockedPage: Boolean = false
+    private set
+
+  fun onPageNavigated() {
+    isVideoLocked = false
+    userUnlockedPage = false
+  }
+
+  fun onActiveVideoStarted(elementWidthPx: Int): Boolean {
+    if (elementWidthPx < MIN_VIDEO_WIDTH_PX) return false
+    if (userUnlockedPage) return false
+    isVideoLocked = true
+    return true
+  }
+
+  fun toggle(): Boolean {
+    if (isVideoLocked) {
+      isVideoLocked = false
+      userUnlockedPage = true
+    } else {
+      isVideoLocked = true
+      userUnlockedPage = false
+    }
+    return isVideoLocked
+  }
+
+  fun lockVideo() {
+    isVideoLocked = true
+    userUnlockedPage = false
+  }
+
+  fun unlockPage() {
+    isVideoLocked = false
+    userUnlockedPage = true
+  }
+
+  companion object {
+    const val MIN_VIDEO_WIDTH_PX = 180
+    const val LOCKED_CLASS = "__cs_cinema_locked"
+    const val LOCKED_PAGE_CLASS = "__cs_page_scroll_locked"
+    const val LOCKED_ANCESTOR_CLASS = "__cs_cinema_ancestor"
+    const val CINEMA_LOCK_CSS =
+      "html.$LOCKED_PAGE_CLASS,body.$LOCKED_PAGE_CLASS{overflow:hidden!important;overscroll-behavior:none!important;background:#000!important;}" +
+        ".$LOCKED_CLASS{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;z-index:2147483647!important;background:#000!important;margin:0!important;padding:0!important;object-fit:contain!important;transform:none!important;}" +
+        ".$LOCKED_ANCESTOR_CLASS{position:static!important;transform:none!important;filter:none!important;overflow:visible!important;z-index:auto!important;contain:none!important;}"
   }
 }
 

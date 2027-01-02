@@ -467,7 +467,14 @@ class FlagshipSyncEngine {
     const val POST_GO_VERIFY_DELAY_MS = 1_500L
     const val PAUSE_SNAP_THRESHOLD_MS = 150L
     const val BUFFER_DEBOUNCE_MS = 400L
-    const val BUFFER_HOLD_FAILSAFE_TIMEOUT_MS = 6_000L
+    const val BUFFER_HOLD_FAILSAFE_TIMEOUT_MS = 8_000L
+
+    // WEB_PAGE sync hardening constants
+    const val WEB_STARTUP_GRACE_MS = 2_500L
+    const val WEB_STEADY_STATE_DEBOUNCE_MS = 450L
+    const val WEB_ECHO_SUPPRESS_MS = 1_800L
+    const val WEB_STALL_THRESHOLD_MS = 1_200L
+    const val WEB_RESUME_ADVANCE_MS = 400L
 
     // ExoPlayer & WEB_PAGE HTML5 <video> thresholds
     const val EXO_DEADZONE_MS = 250L
@@ -521,5 +528,146 @@ class FlagshipSyncEngine {
     /** Cap reconnect backoff sequence at 10s (1 -> 2 -> 4 -> 8 -> 10). */
     fun reconnectBackoffSeconds(retryAttempt: Int): Long =
       (1L shl retryAttempt.coerceAtLeast(0).coerceAtMost(4)).coerceAtMost(10L)
+  }
+}
+
+/**
+ * Pure-JVM WEB_PAGE sync guard eliminating startup 0:00->0:01 play/pause flicker,
+ * enforcing 1800ms remote-command echo suppression, and tracking real currentTime stalls (>1200ms)
+ * even when custom players swallow native `waiting`/`stalled` events.
+ */
+class WebSyncGuard(
+  private val startupGraceMs: Long = FlagshipSyncEngine.WEB_STARTUP_GRACE_MS,
+  private val steadyDebounceMs: Long = FlagshipSyncEngine.WEB_STEADY_STATE_DEBOUNCE_MS,
+  private val echoSuppressMs: Long = FlagshipSyncEngine.WEB_ECHO_SUPPRESS_MS,
+  private val stallThresholdMs: Long = FlagshipSyncEngine.WEB_STALL_THRESHOLD_MS,
+  private val resumeAdvanceMs: Long = FlagshipSyncEngine.WEB_RESUME_ADVANCE_MS,
+) {
+  enum class StallSignal { NONE, ENTER_STALL, RECOVERED }
+
+  private var pageLoadedAtMs: Long = 0L
+  private var remoteEchoUntilMs: Long = 0L
+  private var pendingStateEvent: String? = null
+  private var pendingStateAtMs: Long = 0L
+
+  private var lastVideoTimeMs: Long = -1L
+  private var lastAdvancedAtMs: Long = 0L
+  private var advancingSinceMs: Long = 0L
+  var isStalled: Boolean = false
+    private set
+
+  fun onPageLoaded(nowMs: Long) {
+    pageLoadedAtMs = nowMs
+    remoteEchoUntilMs = 0L
+    pendingStateEvent = null
+    pendingStateAtMs = 0L
+    lastVideoTimeMs = -1L
+    lastAdvancedAtMs = nowMs
+    advancingSinceMs = 0L
+    isStalled = false
+  }
+
+  fun onRemoteCommandApplied(nowMs: Long) {
+    remoteEchoUntilMs = maxOf(remoteEchoUntilMs, nowMs + echoSuppressMs)
+    pendingStateEvent = null
+    pendingStateAtMs = 0L
+  }
+
+  fun isInStartupGrace(nowMs: Long): Boolean =
+    pageLoadedAtMs > 0L && (nowMs - pageLoadedAtMs) < startupGraceMs
+
+  fun isRemoteEchoSuppressed(nowMs: Long): Boolean =
+    nowMs < remoteEchoUntilMs
+
+  /**
+   * Returns true if a local play/pause toggle should be suppressed (startup grace or remote echo).
+   */
+  fun shouldSuppressAutomatedStateToggle(nowMs: Long, isUserGesture: Boolean = false): Boolean {
+    if (isRemoteEchoSuppressed(nowMs)) return true
+    if (!isUserGesture && isInStartupGrace(nowMs)) return true
+    return false
+  }
+
+  /**
+   * Tracks steady-state debounce (450ms) for automated local play/pause events.
+   * Returns the event name once steady for [steadyDebounceMs], or null while settling.
+   */
+  fun evaluateSteadyStateEvent(event: String, nowMs: Long, isUserGesture: Boolean = false): String? {
+    if (shouldSuppressAutomatedStateToggle(nowMs, isUserGesture)) {
+      pendingStateEvent = null
+      pendingStateAtMs = 0L
+      return null
+    }
+    if (isUserGesture) {
+      pendingStateEvent = null
+      pendingStateAtMs = 0L
+      return event
+    }
+    if (pendingStateEvent != event) {
+      pendingStateEvent = event
+      pendingStateAtMs = nowMs
+      return null
+    }
+    if ((nowMs - pendingStateAtMs) >= steadyDebounceMs) {
+      pendingStateEvent = null
+      pendingStateAtMs = 0L
+      return event
+    }
+    return null
+  }
+
+  /**
+   * Stall watchdog: evaluates whether an unpaused, unended HTML5 video stopped advancing
+   * for > 1200ms (triggers ENTER_STALL -> SYNC_BUFFER_HOLD) and recovered by advancing
+   * smoothly for >= 400ms (triggers RECOVERED -> SYNC_READY/SYNC_GO).
+   */
+  fun updateStallWatchdog(
+    currentPosMs: Long,
+    isPlaying: Boolean,
+    isEnded: Boolean,
+    nowMs: Long,
+  ): StallSignal {
+    if (!isPlaying || isEnded) {
+      lastVideoTimeMs = currentPosMs
+      lastAdvancedAtMs = nowMs
+      advancingSinceMs = 0L
+      if (isStalled) {
+        isStalled = false
+        return StallSignal.RECOVERED
+      }
+      return StallSignal.NONE
+    }
+
+    if (lastVideoTimeMs < 0L) {
+      lastVideoTimeMs = currentPosMs
+      lastAdvancedAtMs = nowMs
+      advancingSinceMs = nowMs
+      return StallSignal.NONE
+    }
+
+    if (currentPosMs > lastVideoTimeMs + 25L) {
+      lastVideoTimeMs = currentPosMs
+      lastAdvancedAtMs = nowMs
+      if (isStalled) {
+        if (advancingSinceMs <= 0L) {
+          advancingSinceMs = nowMs
+        } else if ((nowMs - advancingSinceMs) >= resumeAdvanceMs) {
+          isStalled = false
+          advancingSinceMs = nowMs
+          return StallSignal.RECOVERED
+        }
+      } else {
+        advancingSinceMs = nowMs
+      }
+      return StallSignal.NONE
+    }
+
+    // Time did not advance
+    advancingSinceMs = 0L
+    if (!isStalled && (nowMs - lastAdvancedAtMs) > stallThresholdMs) {
+      isStalled = true
+      return StallSignal.ENTER_STALL
+    }
+    return StallSignal.NONE
   }
 }

@@ -1,9 +1,12 @@
 package com.example.player
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Message
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -14,6 +17,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,8 +33,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SmartDisplay
+import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -47,16 +55,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.discovery.WebMovieAdBlocker
+import com.example.flagship.DetectedStream
+import com.example.flagship.StreamSnifferFilter
+import com.example.flagship.WebCinemaLockController
 import java.io.ByteArrayInputStream
 
 class WebPageHandle {
@@ -96,10 +112,19 @@ class WebPageHandle {
   fun currentUrl(): String = webView?.url.orEmpty().ifBlank { lastLoadedUrl }
   fun currentTitle(): String = webView?.title.orEmpty()
 
+  fun setVideoLock(locked: Boolean) {
+    webView?.post {
+      webView?.evaluateJavascript(
+        "if(window.cinesyncSetVideoLock){window.cinesyncSetVideoLock(${if (locked) "true" else "false"});}",
+        null,
+      )
+    }
+  }
+
   fun playVideo() {
     webView?.post {
       webView?.evaluateJavascript(
-        "(function(){try{var v=document.querySelector('video');if(v&&v.paused){v.play().catch(function(){});}}catch(_){}})();",
+        "(function(){try{if(window.cinesyncSuppressEcho){window.cinesyncSuppressEcho(1800);}var v=(window.__csPrimaryVideo&&window.__csPrimaryVideo())||document.querySelector('video');if(v&&v.paused){v.play().catch(function(){});}}catch(_){}})();",
         null,
       )
     }
@@ -108,7 +133,7 @@ class WebPageHandle {
   fun pauseVideo() {
     webView?.post {
       webView?.evaluateJavascript(
-        "(function(){try{var v=document.querySelector('video');if(v&&!v.paused){v.pause();}}catch(_){}})();",
+        "(function(){try{if(window.cinesyncSuppressEcho){window.cinesyncSuppressEcho(1800);}var v=(window.__csPrimaryVideo&&window.__csPrimaryVideo())||document.querySelector('video');if(v&&!v.paused){v.pause();}}catch(_){}})();",
         null,
       )
     }
@@ -118,7 +143,7 @@ class WebPageHandle {
     val targetSec = posMs.coerceAtLeast(0L) / 1000.0
     webView?.post {
       webView?.evaluateJavascript(
-        "(function(){try{var v=document.querySelector('video');if(v){v.currentTime=$targetSec;}}catch(_){}})();",
+        "(function(){try{if(window.cinesyncSuppressEcho){window.cinesyncSuppressEcho(1800);}var v=(window.__csPrimaryVideo&&window.__csPrimaryVideo())||document.querySelector('video');if(v){v.currentTime=$targetSec;}}catch(_){}})();",
         null,
       )
     }
@@ -128,7 +153,7 @@ class WebPageHandle {
     val safeRate = rate.coerceIn(0.92f, 1.08f)
     webView?.post {
       webView?.evaluateJavascript(
-        "(function(){try{var v=document.querySelector('video');if(v){v.playbackRate=$safeRate;}}catch(_){}})();",
+        "(function(){try{var v=(window.__csPrimaryVideo&&window.__csPrimaryVideo())||document.querySelector('video');if(v){v.playbackRate=$safeRate;}}catch(_){}})();",
         null,
       )
     }
@@ -177,6 +202,7 @@ class WebPageHandle {
   fun wipeSessionData() {
     webView?.post {
       runCatching {
+        webView?.evaluateJavascript("if(window.__csStopWebPoll){window.__csStopWebPoll();}", null)
         webView?.clearHistory()
         webView?.clearFormData()
       }
@@ -212,38 +238,76 @@ class WebPageHandle {
 
 private class WebVideoSyncBridge(
   private val onVideoEvent: (event: String, posMs: Long) -> Unit,
+  private val onVideoLockState: (locked: Boolean) -> Unit,
 ) {
   @JavascriptInterface
   fun onEvent(event: String, posMs: Long) {
     onVideoEvent(event, posMs.coerceAtLeast(0L))
   }
+
+  @JavascriptInterface
+  fun onLockChanged(locked: Boolean) {
+    onVideoLockState(locked)
+  }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun SyncedWebPageHost(
   url: String,
   handle: WebPageHandle,
   modifier: Modifier = Modifier,
   showReloadPill: Boolean = true,
+  isFullscreen: Boolean = false,
+  enableCinemaVideoLock: Boolean = false,
   initialState: Bundle? = null,
   onSaveState: (Bundle) -> Unit = {},
   wipeOnDispose: Boolean = false,
+  onToggleFullscreen: (() -> Unit)? = null,
+  onCustomFullscreenViewChanged: ((View?, WebChromeClient.CustomViewCallback?) -> Unit)? = null,
   onUrlChanged: (url: String, title: String) -> Unit = { _, _ -> },
   onDirectStreamDetected: (String) -> Unit = {},
+  onDirectStreamDetectedMeta: (DetectedStream) -> Unit = {},
   onAdBlocked: () -> Unit = {},
   onVideoSyncEvent: (event: String, posMs: Long) -> Unit = { _, _ -> },
 ) {
+  val context = LocalContext.current
+  val hostView = LocalView.current
   val lifecycleOwner = LocalLifecycleOwner.current
   var progress by remember { mutableIntStateOf(100) }
-  var detectedStreamUrl by remember { mutableStateOf("") }
+  var detectedStream by remember { mutableStateOf<DetectedStream?>(null) }
   var lastReportedStream by remember { mutableStateOf("") }
+  val lockController = remember { WebCinemaLockController() }
+  var isVideoLocked by remember { mutableStateOf(false) }
+
+  var customFullscreenView by remember { mutableStateOf<View?>(null) }
+  var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+  fun exitCustomFullscreen() {
+    val cb = customViewCallback
+    customFullscreenView = null
+    customViewCallback = null
+    onCustomFullscreenViewChanged?.invoke(null, null)
+    runCatching { cb?.onCustomViewHidden() }
+    val activity = context as? Activity
+    if (activity != null && !isFullscreen) {
+      activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+      WindowCompat.getInsetsController(activity.window, hostView).show(WindowInsetsCompat.Type.systemBars())
+    }
+  }
+
+  // System Back exits HTML5 fullscreen cleanly without reloading the movie
+  BackHandler(enabled = customFullscreenView != null && onCustomFullscreenViewChanged == null) {
+    exitCustomFullscreen()
+  }
 
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> handle.webView?.onResume()
-        Lifecycle.Event.ON_PAUSE -> {
+        Lifecycle.Event.ON_PAUSE,
+        Lifecycle.Event.ON_STOP,
+        -> {
           handle.webView?.evaluateJavascript("if(window.__csStopWebPoll){window.__csStopWebPoll();}", null)
           handle.webView?.onPause()
         }
@@ -253,10 +317,14 @@ fun SyncedWebPageHost(
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
+      if (customFullscreenView != null) {
+        exitCustomFullscreen()
+      }
       if (!wipeOnDispose) {
         handle.saveStateToBundle()?.let(onSaveState)
       }
       handle.webView?.apply {
+        evaluateJavascript("if(window.__csStopWebPoll){window.__csStopWebPoll();}", null)
         stopLoading()
         if (wipeOnDispose) {
           runCatching {
@@ -271,6 +339,10 @@ fun SyncedWebPageHost(
   }
 
   LaunchedEffect(url) {
+    if (enableCinemaVideoLock) {
+      lockController.onPageNavigated()
+      isVideoLocked = false
+    }
     handle.loadUrlIfChanged(url)
   }
 
@@ -288,10 +360,41 @@ fun SyncedWebPageHost(
           setBackgroundColor(android.graphics.Color.BLACK)
           isFocusable = true
           isFocusableInTouchMode = true
+          // Nested scroll isolation so dragging inside the player never shifts parent LazyColumn/Box
+          setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+              MotionEvent.ACTION_DOWN,
+              MotionEvent.ACTION_MOVE,
+              -> v.parent?.requestDisallowInterceptTouchEvent(true)
+              MotionEvent.ACTION_UP,
+              MotionEvent.ACTION_CANCEL,
+              -> v.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            false
+          }
           CookieManager.getInstance().setAcceptCookie(true)
           CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
           addJavascriptInterface(
-            WebVideoSyncBridge { evt, posMs -> post { onVideoSyncEvent(evt, posMs) } },
+            WebVideoSyncBridge(
+              onVideoEvent = { evt, posMs ->
+                post {
+                  if (enableCinemaVideoLock && (evt == "play" || evt == "playing")) {
+                    if (lockController.onActiveVideoStarted(WebCinemaLockController.MIN_VIDEO_WIDTH_PX)) {
+                      isVideoLocked = true
+                      handle.setVideoLock(true)
+                    }
+                  }
+                  onVideoSyncEvent(evt, posMs)
+                }
+              },
+              onVideoLockState = { locked ->
+                post {
+                  if (enableCinemaVideoLock && !lockController.userUnlockedPage) {
+                    isVideoLocked = locked
+                  }
+                }
+              },
+            ),
             "CineSyncWebVideo",
           )
 
@@ -321,6 +424,31 @@ fun SyncedWebPageHost(
               onUrlChanged(view?.url.orEmpty(), title.orEmpty())
             }
 
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+              if (view == null) {
+                callback?.onCustomViewHidden()
+                return
+              }
+              if (customFullscreenView != null) {
+                callback?.onCustomViewHidden()
+                return
+              }
+              customFullscreenView = view
+              customViewCallback = callback
+              val activity = context as? Activity
+              if (activity != null) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                val controller = WindowCompat.getInsetsController(activity.window, hostView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+              }
+              onCustomFullscreenViewChanged?.invoke(view, callback)
+            }
+
+            override fun onHideCustomView() {
+              exitCustomFullscreen()
+            }
+
             override fun onCreateWindow(
               view: WebView?,
               isDialog: Boolean,
@@ -335,15 +463,23 @@ fun SyncedWebPageHost(
 
           webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
-              detectedStreamUrl = ""
+              detectedStream = null
+              if (enableCinemaVideoLock) {
+                lockController.onPageNavigated()
+                isVideoLocked = false
+              }
               if (!pageUrl.isNullOrBlank()) onUrlChanged(pageUrl, view?.title.orEmpty())
             }
 
             override fun onPageFinished(view: WebView?, pageUrl: String?) {
               progress = 100
               if (!pageUrl.isNullOrBlank()) onUrlChanged(pageUrl, view?.title.orEmpty())
-              // Smart primary HTML5 <video> hook (same-origin iframes, throttled MutationObserver, atomic sync helpers)
-              view?.evaluateJavascript(WEB_VIDEO_SYNC_BRIDGE_JS, null)
+              val bridgeScript = if (enableCinemaVideoLock) {
+                WEB_VIDEO_SYNC_BRIDGE_JS.replace("__CS_AUTO_LOCK__", "true")
+              } else {
+                WEB_VIDEO_SYNC_BRIDGE_JS.replace("__CS_AUTO_LOCK__", "false")
+              }
+              view?.evaluateJavascript(bridgeScript, null)
             }
 
             override fun shouldOverrideUrlLoading(
@@ -368,9 +504,40 @@ fun SyncedWebPageHost(
                 if (WebMovieAdBlocker.isDirectStreamUrl(reqUrl)) {
                   if (reqUrl != lastReportedStream) {
                     lastReportedStream = reqUrl
+                    val pageUrl = handle.currentUrl().ifBlank { url }
+                    val streamCookie = runCatching {
+                      CookieManager.getInstance().getCookie(reqUrl).orEmpty()
+                    }.getOrDefault("")
+                    val pageCookie = runCatching {
+                      CookieManager.getInstance().getCookie(pageUrl).orEmpty()
+                    }.getOrDefault("")
+                    val mergedCookie = listOf(streamCookie, pageCookie)
+                      .filter { it.isNotBlank() }
+                      .distinct()
+                      .joinToString("; ")
+                    val rawHeaders = request?.requestHeaders.orEmpty().toMutableMap()
+                    if (rawHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                      rawHeaders["User-Agent"] = MOBILE_CHROME_UA
+                    }
+                    val stream = StreamSnifferFilter.inspect(
+                      rawUrl = reqUrl,
+                      requestHeaders = rawHeaders,
+                      pageUrl = pageUrl,
+                      pageTitle = handle.currentTitle(),
+                      cookie = mergedCookie,
+                    ) ?: DetectedStream(
+                      url = reqUrl,
+                      isHls = reqUrl.contains(".m3u8", ignoreCase = true),
+                      referer = pageUrl,
+                      userAgent = MOBILE_CHROME_UA,
+                      cookie = mergedCookie,
+                      title = handle.currentTitle().ifBlank { "Web Stream" },
+                      sourcePageUrl = pageUrl,
+                    )
                     post {
-                      detectedStreamUrl = reqUrl
-                      onDirectStreamDetected(reqUrl)
+                      detectedStream = stream
+                      onDirectStreamDetected(stream.url)
+                      onDirectStreamDetectedMeta(stream)
                     }
                   }
                   return null
@@ -420,19 +587,23 @@ fun SyncedWebPageHost(
       Row(
         modifier = Modifier
           .align(Alignment.TopEnd)
-          .padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+          .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        if (detectedStreamUrl.isNotBlank()) {
+        val activeStream = detectedStream
+        if (activeStream != null) {
           Row(
             modifier = Modifier
               .minimumInteractiveComponentSize()
-              .clip(RoundedCornerShape(18.dp))
+              .clip(RoundedCornerShape(16.dp))
               .background(Color(0xE6059669))
-              .border(0.8.dp, Color(0xFF6EE7B7), RoundedCornerShape(18.dp))
-              .clickable { onDirectStreamDetected(detectedStreamUrl) }
-              .padding(horizontal = 10.dp, vertical = 6.dp)
+              .border(0.8.dp, Color(0xFF6EE7B7), RoundedCornerShape(16.dp))
+              .clickable {
+                onDirectStreamDetected(activeStream.url)
+                onDirectStreamDetectedMeta(activeStream)
+              }
+              .padding(horizontal = 9.dp, vertical = 5.dp)
               .testTag("web_play_stream_pill"),
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -440,27 +611,65 @@ fun SyncedWebPageHost(
               Icons.Filled.PlayArrow,
               contentDescription = "Play stream on both",
               tint = Color.White,
-              modifier = Modifier.size(14.dp),
+              modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(3.dp))
             Text(
               "Stream",
               color = Color.White,
-              fontSize = 11.sp,
+              fontSize = 10.5.sp,
               fontWeight = FontWeight.Bold,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
           }
         }
+
+        if (enableCinemaVideoLock) {
+          Row(
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .clip(RoundedCornerShape(16.dp))
+              .background(if (isVideoLocked) Color(0xD94F46E5) else Color(0xCC131926))
+              .border(
+                0.8.dp,
+                if (isVideoLocked) Color(0xFFA5B4FC) else Color(0x66818CF8),
+                RoundedCornerShape(16.dp),
+              )
+              .clickable {
+                val next = lockController.toggle()
+                isVideoLocked = next
+                handle.setVideoLock(next)
+              }
+              .padding(horizontal = 9.dp, vertical = 5.dp)
+              .testTag("web_video_lock_pill"),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = if (isVideoLocked) Icons.Filled.Web else Icons.Filled.SmartDisplay,
+              contentDescription = if (isVideoLocked) "Show full webpage" else "Lock video only",
+              tint = Color.White,
+              modifier = Modifier.size(13.dp),
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+              text = if (isVideoLocked) "Page" else "Video",
+              color = Color.White,
+              fontSize = 10.5.sp,
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+            )
+          }
+        }
+
         Row(
           modifier = Modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(Color(0xCC131926))
-            .border(0.8.dp, Color(0x66818CF8), RoundedCornerShape(18.dp))
+            .border(0.8.dp, Color(0x66818CF8), RoundedCornerShape(16.dp))
             .clickable { handle.reload() }
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 5.dp)
             .testTag("web_reload_pill"),
           verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -468,17 +677,56 @@ fun SyncedWebPageHost(
             Icons.Filled.Refresh,
             contentDescription = "Reload page",
             tint = Color.White,
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(13.dp),
           )
-          Spacer(Modifier.width(3.dp))
+          Spacer(Modifier.width(2.dp))
           Text(
             "Reload",
             color = Color.White,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             fontWeight = FontWeight.SemiBold,
           )
         }
+
+        if (onToggleFullscreen != null) {
+          Row(
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .clip(RoundedCornerShape(16.dp))
+              .background(if (isFullscreen) Color(0xD94F46E5) else Color(0xCC131926))
+              .border(0.8.dp, Color(0x66818CF8), RoundedCornerShape(16.dp))
+              .clickable(onClick = onToggleFullscreen)
+              .padding(horizontal = 8.dp, vertical = 5.dp)
+              .testTag("web_fullscreen_pill"),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+              contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+              tint = Color.White,
+              modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(2.dp))
+            Text(
+              text = if (isFullscreen) "Exit" else "Full",
+              color = Color.White,
+              fontSize = 10.5.sp,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
       }
+    }
+
+    // Fallback self-hosted HTML5 custom fullscreen container when caller doesn't host it above toasts
+    val fsView = customFullscreenView
+    if (fsView != null && onCustomFullscreenViewChanged == null) {
+      AndroidView(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(Color.Black),
+        factory = { fsView },
+      )
     }
   }
 }
@@ -490,10 +738,131 @@ private const val WEB_VIDEO_SYNC_BRIDGE_JS = """
 (function(){
   if (window.__csBridgeInstalled) { try { window.__csScanVideos && window.__csScanVideos(); } catch(_){} return; }
   window.__csBridgeInstalled = true;
+  var autoLockEnabled = __CS_AUTO_LOCK__;
   var activePoll = null;
   var waitTimer = null;
   var goTimer = null;
+  var stateTimer = null;
+  var pendingState = null;
   var lastScanAt = 0;
+
+  // Startup bounce filter (2500ms) + remote-command echo suppression (1800ms)
+  var bridgeStartMs = Date.now();
+  var ignoreEventsUntilMs = 0;
+  var userGestureUntilMs = 0;
+
+  // Real currentTime stall watchdog (>1200ms stuck -> 'stall', >=400ms advancing -> 'stall_recovered')
+  var lastAdvancedTimeSec = -1;
+  var lastAdvancedWallMs = 0;
+  var advancingSinceWallMs = 0;
+  var stallReported = false;
+
+  // Cinema Video Lock state
+  var lockedTargetEl = null;
+  var lockedAncestors = [];
+  var userUnlocked = false;
+  var styleInjected = false;
+
+  function ensureCinemaLockCss() {
+    if (styleInjected) return;
+    styleInjected = true;
+    try {
+      var st = document.createElement('style');
+      st.id = '__cs_cinema_lock_style';
+      st.textContent = '${WebCinemaLockController.CINEMA_LOCK_CSS}';
+      (document.head || document.documentElement).appendChild(st);
+    } catch (_) {}
+  }
+
+  function clearCinemaLock() {
+    try {
+      document.documentElement && document.documentElement.classList.remove('${WebCinemaLockController.LOCKED_PAGE_CLASS}');
+      document.body && document.body.classList.remove('${WebCinemaLockController.LOCKED_PAGE_CLASS}');
+      if (lockedTargetEl) {
+        lockedTargetEl.classList.remove('${WebCinemaLockController.LOCKED_CLASS}');
+        lockedTargetEl = null;
+      }
+      for (var i = 0; i < lockedAncestors.length; i++) {
+        lockedAncestors[i].classList.remove('${WebCinemaLockController.LOCKED_ANCESTOR_CLASS}');
+      }
+      lockedAncestors = [];
+      if (window.CineSyncWebVideo && window.CineSyncWebVideo.onLockChanged) {
+        window.CineSyncWebVideo.onLockChanged(false);
+      }
+    } catch (_) {}
+  }
+
+  function findPrimaryIframe() {
+    try {
+      var frames = document.querySelectorAll('iframe');
+      var best = null;
+      var bestArea = 0;
+      for (var i = 0; i < frames.length; i++) {
+        var f = frames[i];
+        var src = (f.getAttribute('src') || '').toLowerCase();
+        if (src.indexOf('doubleclick') >= 0 || src.indexOf('ad') >= 0 && src.indexOf('player') < 0 && src.indexOf('embed') < 0) continue;
+        var r = f.getBoundingClientRect ? f.getBoundingClientRect() : { width: f.clientWidth || 0, height: f.clientHeight || 0 };
+        var w = r.width || 0;
+        var h = r.height || 0;
+        if (w < ${WebCinemaLockController.MIN_VIDEO_WIDTH_PX} || h < 100) continue;
+        var area = w * h;
+        if (area > bestArea) { bestArea = area; best = f; }
+      }
+      return best;
+    } catch (_) { return null; }
+  }
+
+  function applyCinemaLock(el) {
+    if (!el) return;
+    try {
+      ensureCinemaLockCss();
+      clearCinemaLock();
+      // Promote only if element lives inside main document
+      if (el.ownerDocument !== document) {
+        var frameEl = null;
+        var frames = document.querySelectorAll('iframe');
+        for (var j = 0; j < frames.length; j++) {
+          try { if (frames[j].contentDocument === el.ownerDocument) { frameEl = frames[j]; break; } } catch (_) {}
+        }
+        if (frameEl) el = frameEl;
+      }
+      lockedTargetEl = el;
+      el.classList.add('${WebCinemaLockController.LOCKED_CLASS}');
+      var p = el.parentElement;
+      while (p && p !== document.body && p !== document.documentElement) {
+        p.classList.add('${WebCinemaLockController.LOCKED_ANCESTOR_CLASS}');
+        lockedAncestors.push(p);
+        p = p.parentElement;
+      }
+      document.documentElement && document.documentElement.classList.add('${WebCinemaLockController.LOCKED_PAGE_CLASS}');
+      document.body && document.body.classList.add('${WebCinemaLockController.LOCKED_PAGE_CLASS}');
+      if (window.CineSyncWebVideo && window.CineSyncWebVideo.onLockChanged) {
+        window.CineSyncWebVideo.onLockChanged(true);
+      }
+    } catch (_) {}
+  }
+
+  window.cinesyncSetVideoLock = function(enabled) {
+    if (!enabled) {
+      userUnlocked = true;
+      clearCinemaLock();
+      return;
+    }
+    userUnlocked = false;
+    var target = findPrimaryVideo() || findPrimaryIframe();
+    if (target) applyCinemaLock(target);
+  };
+
+  window.cinesyncSuppressEcho = function(ms) {
+    var dur = Math.max(400, Number(ms) || 1800);
+    ignoreEventsUntilMs = Math.max(ignoreEventsUntilMs, Date.now() + dur);
+    if (stateTimer) { clearTimeout(stateTimer); stateTimer = null; pendingState = null; }
+  };
+
+  try {
+    document.addEventListener('pointerdown', function() { userGestureUntilMs = Date.now() + 2500; }, true);
+    document.addEventListener('touchstart', function() { userGestureUntilMs = Date.now() + 2500; }, true);
+  } catch (_) {}
 
   function collectVideos(doc, out) {
     try {
@@ -540,17 +909,72 @@ private const val WEB_VIDEO_SYNC_BRIDGE_JS = """
     } catch (_) {}
   }
 
+  function shouldIgnoreStateEvent() {
+    var now = Date.now();
+    if (now < ignoreEventsUntilMs) return true;
+    var isUser = now < userGestureUntilMs;
+    if (!isUser && (now - bridgeStartMs) < 2500) return true;
+    return false;
+  }
+
+  function emitStateDebounced(name, v) {
+    if (shouldIgnoreStateEvent()) {
+      if (stateTimer) { clearTimeout(stateTimer); stateTimer = null; pendingState = null; }
+      return;
+    }
+    if (pendingState === name) return;
+    if (stateTimer) { clearTimeout(stateTimer); stateTimer = null; }
+    pendingState = name;
+    stateTimer = setTimeout(function() {
+      stateTimer = null;
+      var toSend = pendingState;
+      pendingState = null;
+      if (!toSend || Date.now() < ignoreEventsUntilMs) return;
+      emit(toSend, v);
+    }, 450);
+  }
+
   function stopPoll() {
     if (activePoll) { clearInterval(activePoll); activePoll = null; }
     if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
+    if (stateTimer) { clearTimeout(stateTimer); stateTimer = null; pendingState = null; }
   }
 
   function startPoll(v) {
     stopPoll();
+    lastAdvancedTimeSec = (v && isFinite(v.currentTime)) ? v.currentTime : -1;
+    lastAdvancedWallMs = Date.now();
+    advancingSinceWallMs = 0;
     activePoll = setInterval(function() {
       try {
         var target = findPrimaryVideo() || v;
-        if (!target || target.paused) { stopPoll(); return; }
+        if (!target || target.paused || target.ended) {
+          if (stallReported) { stallReported = false; emit('stall_recovered', target || v); }
+          stopPoll();
+          return;
+        }
+        var now = Date.now();
+        var cur = isFinite(target.currentTime) ? target.currentTime : 0;
+        if (lastAdvancedTimeSec < 0 || cur > lastAdvancedTimeSec + 0.025) {
+          lastAdvancedTimeSec = cur;
+          lastAdvancedWallMs = now;
+          if (stallReported) {
+            if (advancingSinceWallMs <= 0) {
+              advancingSinceWallMs = now;
+            } else if ((now - advancingSinceWallMs) >= 400) {
+              stallReported = false;
+              emit('stall_recovered', target);
+            }
+          } else {
+            advancingSinceWallMs = now;
+          }
+        } else {
+          advancingSinceWallMs = 0;
+          if (!stallReported && (now - lastAdvancedWallMs) > 1200) {
+            stallReported = true;
+            emit('stall', target);
+          }
+        }
         emit('time', target);
       } catch (_) { stopPoll(); }
     }, 500);
@@ -560,22 +984,38 @@ private const val WEB_VIDEO_SYNC_BRIDGE_JS = """
     if (!v || v.__csHooked) return;
     v.__csHooked = true;
     v.addEventListener('play', function() {
-      if (v === findPrimaryVideo()) { emit('play', v); startPoll(v); }
+      if (v === findPrimaryVideo()) {
+        if (autoLockEnabled && !userUnlocked) applyCinemaLock(v);
+        emitStateDebounced('play', v);
+        startPoll(v);
+      }
     });
     v.addEventListener('pause', function() {
-      if (v === findPrimaryVideo()) { stopPoll(); emit('pause', v); }
+      if (v === findPrimaryVideo()) {
+        stopPoll();
+        emitStateDebounced('pause', v);
+      }
     });
     v.addEventListener('seeked', function() {
-      if (v === findPrimaryVideo()) { emit('seeked', v); }
+      if (v === findPrimaryVideo() && Date.now() >= ignoreEventsUntilMs) {
+        emit('seeked', v);
+      }
     });
     v.addEventListener('waiting', function() {
       if (v !== findPrimaryVideo()) return;
       if (waitTimer) clearTimeout(waitTimer);
-      waitTimer = setTimeout(function() { emit('waiting', v); }, 400);
+      waitTimer = setTimeout(function() {
+        if (!v.paused && !v.ended && Date.now() >= ignoreEventsUntilMs) {
+          stallReported = true;
+          emit('waiting', v);
+        }
+      }, 400);
     });
     v.addEventListener('playing', function() {
       if (v !== findPrimaryVideo()) return;
       if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
+      if (autoLockEnabled && !userUnlocked) applyCinemaLock(v);
+      if (stallReported) { stallReported = false; emit('stall_recovered', v); }
       emit('playing', v);
       startPoll(v);
     });
@@ -597,6 +1037,7 @@ private const val WEB_VIDEO_SYNC_BRIDGE_JS = """
   window.cinesyncPauseAt = function(exactMs) {
     try {
       if (goTimer) { clearTimeout(goTimer); goTimer = null; }
+      window.cinesyncSuppressEcho(1800);
       stopPoll();
       var v = findPrimaryVideo();
       if (!v) return;
@@ -611,6 +1052,7 @@ private const val WEB_VIDEO_SYNC_BRIDGE_JS = """
   window.cinesyncPrepareAt = function(exactMs) {
     try {
       if (goTimer) { clearTimeout(goTimer); goTimer = null; }
+      window.cinesyncSuppressEcho(1800);
       stopPoll();
       var v = findPrimaryVideo();
       if (!v) return;
@@ -623,12 +1065,14 @@ private const val WEB_VIDEO_SYNC_BRIDGE_JS = """
   window.cinesyncPlayAt = function(exactMs, delayMs) {
     try {
       if (goTimer) { clearTimeout(goTimer); goTimer = null; }
+      window.cinesyncSuppressEcho(1800);
       var targetMs = Math.max(0, Number(exactMs) || 0);
       var waitMs = Math.max(0, Math.min(2000, Number(delayMs) || 0));
       var startWall = (window.performance && performance.now) ? performance.now() : Date.now();
       var fire = function() {
         goTimer = null;
         try {
+          window.cinesyncSuppressEcho(1800);
           var v = findPrimaryVideo();
           if (!v) return;
           if (Math.abs((v.currentTime * 1000) - targetMs) > 180) {
@@ -663,4 +1107,3 @@ private const val WEB_VIDEO_SYNC_BRIDGE_JS = """
   } catch (_) {}
 })();
 """
-

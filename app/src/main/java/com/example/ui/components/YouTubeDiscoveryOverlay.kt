@@ -3,8 +3,13 @@ package com.example.ui.components
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -37,7 +42,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +80,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -93,23 +98,32 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.discovery.DetectedSmartLink
+import com.example.discovery.DiscoveryMixBuilder
 import com.example.discovery.DiscoverySmartLink
 import com.example.discovery.SharedQueueItem
 import com.example.discovery.YouTubeDiscoveryService
 import com.example.discovery.YouTubeVideoItem
+import com.example.flagship.DetectedStream
 import com.example.ui.theme.CinemaCoral
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val CinemaIndigo = Color(0xFF6366F1)
-private val PanelBg = Color(0xFF0B0F1A)
-private val HandleBg = Color(0xCC131926)
-private val HandleBorder = Color(0x806366F1)
-private val RowDivider = Color(0x1FFFFFFF)
+private val CinemaIndigo = Color(0xFF818CF8)
+private val PanelBg = Color(0xF50D0E14)
+private val HandleBg = Color(0xD9161822)
+private val HandleBorder = Color(0x66818CF8)
+private val HairlineBorder = Color(0x14FFFFFF)
+private val RowDivider = Color(0x14FFFFFF)
 private val MutedText = Color(0xFF94A3B8)
-private val SubtleCard = Color(0xFF141B2B)
+private val SubtleCard = Color(0xFF161822)
+private val ActiveCard = Color(0xFF1E2235)
+private val OverlayThumbPlaceholder = Color(0xFF1F2230)
+private val OverlayThumbScrim = Brush.verticalGradient(
+  colors = listOf(Color.Transparent, Color(0xB8000000)),
+)
 
 private const val OVERLAY_HANDLE_PREFS_NAME = "cinesync_prefs"
 private const val OVERLAY_KEY_OFFSET_Y = "search_handle_offset_y_px"
@@ -219,6 +233,9 @@ fun CompactDiscoveryPanel(
   queue: List<SharedQueueItem>,
   onPlayVideo: (YouTubeVideoItem) -> Unit,
   onPlayDirectLink: (url: String, title: String) -> Unit,
+  onPlayDirectStreamMeta: (DetectedStream) -> Unit = { stream ->
+    onPlayDirectLink(stream.url, stream.title)
+  },
   onAddToQueue: (YouTubeVideoItem) -> Unit,
   onPlayQueueItem: (SharedQueueItem) -> Unit,
   onRemoveQueueItem: (String) -> Unit,
@@ -274,6 +291,10 @@ fun CompactDiscoveryPanel(
           onPlayDirectLink(url, title)
           onDismiss()
         },
+        onPlayDirectStreamMeta = { stream ->
+          onPlayDirectStreamMeta(stream)
+          onDismiss()
+        },
         onAddToQueue = onAddToQueue,
         onPlayQueueItem = {
           onPlayQueueItem(it)
@@ -293,6 +314,7 @@ private fun DiscoveryPanelContent(
   queue: List<SharedQueueItem>,
   onPlayVideo: (YouTubeVideoItem) -> Unit,
   onPlayDirectLink: (url: String, title: String) -> Unit,
+  onPlayDirectStreamMeta: (DetectedStream) -> Unit,
   onAddToQueue: (YouTubeVideoItem) -> Unit,
   onPlayQueueItem: (SharedQueueItem) -> Unit,
   onRemoveQueueItem: (String) -> Unit,
@@ -350,8 +372,10 @@ private fun DiscoveryPanelContent(
   val categoryCache = remember { androidx.compose.runtime.mutableStateMapOf<String, List<YouTubeVideoItem>>() }
   var selectedCategory by rememberSaveable { mutableStateOf("All") }
   var activeRequestToken by remember { mutableIntStateOf(0) }
+  val sessionOpenCount = remember { nextOverlaySessionOpen() }
+  var manualRefreshCount by remember { mutableIntStateOf(0) }
 
-  fun runSearch(rawQuery: String, cacheCategoryKey: String? = null) {
+  fun runSearch(rawQuery: String, cacheCategoryKey: String? = null, forceRefresh: Boolean = false) {
     val q = rawQuery.trim()
     if (q.isEmpty()) {
       activeSearchQuery = ""
@@ -365,11 +389,15 @@ private fun DiscoveryPanelContent(
     activeTab = 0
     activeSearchQuery = q
 
-    if (cacheCategoryKey != null) {
-      val cached = categoryCache[cacheCategoryKey] ?: YouTubeDiscoveryService.getCachedCategory(cacheCategoryKey)
+    if (forceRefresh) manualRefreshCount += 1
+    val capturedRefresh = manualRefreshCount
+
+    if (!forceRefresh && cacheCategoryKey != null) {
+      val cached = categoryCache[cacheCategoryKey]
+        ?: if (capturedRefresh == 0) YouTubeDiscoveryService.getCachedCategory(cacheCategoryKey) else null
       if (!cached.isNullOrEmpty()) {
         categoryCache[cacheCategoryKey] = cached
-        videoItems = cached
+        videoItems = cached.distinctBy { it.videoId.ifBlank { it.sourceUrl } }
         isLoading = false
         isLoadingMore = false
         loadMoreFailed = false
@@ -387,7 +415,10 @@ private fun DiscoveryPanelContent(
     searchJob = scope.launch {
       val result = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
         if (cacheCategoryKey != null) {
-          YouTubeDiscoveryService.fetchCategory(cacheCategoryKey)
+          YouTubeDiscoveryService.fetchCategory(
+            category = cacheCategoryKey,
+            refreshSeed = capturedRefresh + sessionOpenCount,
+          )
         } else {
           YouTubeDiscoveryService.searchVideos(q)
         }
@@ -399,11 +430,12 @@ private fun DiscoveryPanelContent(
         errorText = "Took too long. Tap to retry."
       } else {
         result.onSuccess { list ->
-          videoItems = list
-          if (cacheCategoryKey != null && list.isNotEmpty()) {
-            categoryCache[cacheCategoryKey] = list
+          val deduped = list.distinctBy { it.videoId.ifBlank { it.sourceUrl } }
+          videoItems = deduped
+          if (cacheCategoryKey != null && deduped.isNotEmpty() && capturedRefresh == 0) {
+            categoryCache[cacheCategoryKey] = deduped
           }
-          if (list.isEmpty()) errorText = "No videos found. Tap to retry."
+          if (deduped.isEmpty()) errorText = "No videos found. Tap to retry."
         }.onFailure {
           videoItems = emptyList()
           errorText = "Network error. Tap to retry."
@@ -412,10 +444,12 @@ private fun DiscoveryPanelContent(
     }
   }
 
-  fun loadForYouBatch(resetList: Boolean, advancePage: Boolean) {
+  fun loadForYouBatch(resetList: Boolean, advancePage: Boolean, forceRefresh: Boolean = false) {
     if (activeSearchQuery.isNotBlank()) return
     if (!resetList && (isLoading || isLoadingMore || !hasMorePages || videoItems.size >= maxForYouItems)) return
     searchJob?.cancel()
+    if (forceRefresh) manualRefreshCount += 1
+    val capturedRefresh = manualRefreshCount
     if (resetList) {
       isLoading = true
       isLoadingMore = false
@@ -449,6 +483,8 @@ private fun DiscoveryPanelContent(
             currentTitle = capturedTitle,
             pageIndex = targetPage,
             maxItems = 20,
+            sessionOpenCount = sessionOpenCount,
+            manualRefreshCount = capturedRefresh,
           )
         }
         if (token != activeRequestToken) return@launch
@@ -483,6 +519,8 @@ private fun DiscoveryPanelContent(
                   currentTitle = capturedTitle,
                   pageIndex = targetPage + 1,
                   maxItems = 20,
+                  sessionOpenCount = sessionOpenCount,
+                  manualRefreshCount = capturedRefresh,
                 )
               }?.getOrDefault(emptyList()).orEmpty()
               if (token != activeRequestToken) return@launch
@@ -596,7 +634,7 @@ private fun DiscoveryPanelContent(
         isExpanded = webBrowserExpanded,
         onToggleExpand = { webBrowserExpanded = !webBrowserExpanded },
         onPlayStream = { stream ->
-          onPlayDirectLink(stream.url, stream.title)
+          onPlayDirectStreamMeta(stream)
         },
         onDismiss = { activeTab = 0 },
         modifier = Modifier.fillMaxSize(),
@@ -908,7 +946,14 @@ private fun DiscoveryPanelContent(
                 }
               } else {
                 runSearch(
-                  rawQuery = YouTubeDiscoveryService.categoryQueryFor(cat),
+                  rawQuery = YouTubeDiscoveryService.categoryQueryFor(
+                    category = cat,
+                    seed = DiscoveryMixBuilder.computeSeed(
+                      DiscoveryMixBuilder.currentDayOfYear(),
+                      sessionOpenCount = sessionOpenCount,
+                      manualRefreshCount = manualRefreshCount,
+                    ),
+                  ),
                   cacheCategoryKey = cat,
                 )
               }
@@ -924,8 +969,72 @@ private fun DiscoveryPanelContent(
     if (activeTab == 0) {
       when {
         isLoading -> {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = CinemaIndigo, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+          val shimmerTransition = rememberInfiniteTransition(label = "overlay_shimmer")
+          val shimmerAlpha by shimmerTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.78f,
+            animationSpec = infiniteRepeatable(
+              animation = tween(durationMillis = 820, easing = LinearEasing),
+              repeatMode = RepeatMode.Reverse,
+            ),
+            label = "overlay_shimmer_alpha",
+          )
+          Column(
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            repeat(5) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(14.dp))
+                  .background(SubtleCard)
+                  .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp))
+                  .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Box(
+                  modifier = Modifier
+                    .width(128.dp)
+                    .height(72.dp)
+                    .graphicsLayer { alpha = shimmerAlpha }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OverlayThumbPlaceholder),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(
+                  modifier = Modifier.weight(1f),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth(0.9f)
+                      .height(12.dp)
+                      .graphicsLayer { alpha = shimmerAlpha }
+                      .clip(RoundedCornerShape(4.dp))
+                      .background(Color.White.copy(alpha = 0.12f)),
+                  )
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth(0.62f)
+                      .height(12.dp)
+                      .graphicsLayer { alpha = shimmerAlpha }
+                      .clip(RoundedCornerShape(4.dp))
+                      .background(Color.White.copy(alpha = 0.09f)),
+                  )
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth(0.4f)
+                      .height(10.dp)
+                      .graphicsLayer { alpha = shimmerAlpha }
+                      .clip(RoundedCornerShape(4.dp))
+                      .background(Color.White.copy(alpha = 0.06f)),
+                  )
+                }
+              }
+            }
           }
         }
         errorText != null && videoItems.isEmpty() -> {
@@ -939,12 +1048,12 @@ private fun DiscoveryPanelContent(
             Text(text = errorText.orEmpty(), color = MutedText, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Surface(
-              shape = RoundedCornerShape(8.dp),
+              shape = RoundedCornerShape(10.dp),
               color = SubtleCard,
-              border = BorderStroke(0.8.dp, HandleBorder),
+              border = BorderStroke(1.dp, HandleBorder),
               modifier = Modifier.clickable {
-                if (activeSearchQuery.isNotBlank()) runSearch(activeSearchQuery)
-                else loadForYouBatch(resetList = true, advancePage = true)
+                if (activeSearchQuery.isNotBlank()) runSearch(activeSearchQuery, forceRefresh = true)
+                else loadForYouBatch(resetList = true, advancePage = true, forceRefresh = true)
               },
             ) {
               Row(
@@ -959,15 +1068,20 @@ private fun DiscoveryPanelContent(
           }
         }
         else -> {
+          val uniqueItems = remember(videoItems) {
+            videoItems.distinctBy { it.videoId.ifBlank { it.sourceUrl } }
+          }
           LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 4.dp, horizontal = 6.dp),
+            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            itemsIndexed(
-              items = videoItems,
-              key = { index, item -> "vid_${item.videoId.ifBlank { item.sourceUrl.hashCode().toString() }}_$index" },
-            ) { _, item ->
+            items(
+              items = uniqueItems,
+              key = { item -> item.videoId.ifBlank { item.sourceUrl } },
+              contentType = { "yt_card" },
+            ) { item ->
               CompactVideoRow(
                 title = item.title,
                 channel = item.channel,
@@ -1068,10 +1182,20 @@ private fun CompactTabChip(
   selected: Boolean,
   onClick: () -> Unit,
 ) {
+  val bgColor by animateColorAsState(
+    targetValue = if (selected) CinemaIndigo.copy(alpha = 0.24f) else SubtleCard,
+    animationSpec = tween(durationMillis = 160),
+    label = "compact_chip_bg",
+  )
+  val borderColor by animateColorAsState(
+    targetValue = if (selected) CinemaIndigo else HairlineBorder,
+    animationSpec = tween(durationMillis = 160),
+    label = "compact_chip_border",
+  )
   Surface(
     shape = RoundedCornerShape(15.dp),
-    color = if (selected) Color(0x336366F1) else SubtleCard,
-    border = BorderStroke(0.7.dp, if (selected) CinemaIndigo else Color(0x2294A3B8)),
+    color = bgColor,
+    border = BorderStroke(1.dp, borderColor),
     modifier = Modifier
       .height(30.dp)
       .clickable(onClick = onClick),
@@ -1165,51 +1289,62 @@ private fun CompactVideoRow(
   onPlay: () -> Unit,
   onAdd: () -> Unit,
 ) {
+  val context = LocalContext.current
+  val imageRequest = remember(context, thumbnailUrl) {
+    ImageRequest.Builder(context)
+      .data(thumbnailUrl)
+      .size(320, 180)
+      .crossfade(120)
+      .build()
+  }
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .height(62.dp)
-      .clip(RoundedCornerShape(8.dp))
-      .then(
-        if (isNowPlaying) {
-          Modifier
-            .background(Color(0x226366F1))
-            .border(1.dp, CinemaIndigo, RoundedCornerShape(8.dp))
-        } else {
-          Modifier
-        },
+      .clip(RoundedCornerShape(14.dp))
+      .background(if (isNowPlaying) ActiveCard else SubtleCard)
+      .border(
+        width = 1.dp,
+        color = if (isNowPlaying) CinemaIndigo else HairlineBorder,
+        shape = RoundedCornerShape(14.dp),
       )
       .clickable(onClick = onPlay)
-      .padding(6.dp),
+      .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Box(
       modifier = Modifier
-        .width(88.dp)
-        .height(50.dp)
-        .clip(RoundedCornerShape(6.dp))
-        .background(Color(0xFF1A2234)),
+        .width(128.dp)
+        .height(72.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(OverlayThumbPlaceholder),
     ) {
       if (thumbnailUrl.isNotBlank()) {
         AsyncImage(
-          model = thumbnailUrl,
+          model = imageRequest,
           contentDescription = title,
           contentScale = ContentScale.Crop,
           modifier = Modifier.fillMaxSize(),
         )
       }
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(28.dp)
+          .align(Alignment.BottomCenter)
+          .background(OverlayThumbScrim),
+      )
       if (isNowPlaying) {
         Text(
-          text = "▶ Playing",
+          text = "Playing",
           color = Color.White,
-          fontSize = 8.5.sp,
+          fontSize = 9.sp,
           fontWeight = FontWeight.Bold,
           modifier = Modifier
             .align(Alignment.TopStart)
-            .padding(2.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(CinemaIndigo)
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+            .padding(5.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(CinemaIndigo.copy(alpha = 0.94f))
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
         )
       }
       val safeDuration = duration.takeIf { it.isNotBlank() && !it.contains("ago", ignoreCase = true) }.orEmpty()
@@ -1222,54 +1357,86 @@ private fun CompactVideoRow(
           fontWeight = FontWeight.Bold,
           modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(3.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (isLive) Color(0xDCBE123C) else Color.Black.copy(alpha = 0.85f))
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+            .padding(5.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (isLive) Color(0xE0BE123C) else Color.Black.copy(alpha = 0.86f))
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
         )
       }
     }
-    Spacer(Modifier.width(8.dp))
+    Spacer(Modifier.width(10.dp))
     Column(
       modifier = Modifier.weight(1f),
-      verticalArrangement = Arrangement.Center,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       Text(
         text = title,
-        color = Color(0xFFF1F5F9),
-        fontSize = 13.sp,
-        lineHeight = 15.sp,
+        color = Color(0xFFF3F6FC),
+        fontSize = 12.8.sp,
+        lineHeight = 16.sp,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
       )
       if (channel.isNotBlank()) {
-        Text(
-          text = channel,
-          color = MutedText,
-          fontSize = 11.sp,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Box(
+            modifier = Modifier
+              .size(5.dp)
+              .clip(CircleShape)
+              .background(if (isNowPlaying) CinemaIndigo else MutedText.copy(alpha = 0.65f)),
+          )
+          Spacer(Modifier.width(5.dp))
+          Text(
+            text = channel,
+            color = MutedText,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+    }
+    IconButton(onClick = onPlay) {
+      Box(
+        modifier = Modifier
+          .size(32.dp)
+          .clip(CircleShape)
+          .background(CinemaIndigo.copy(alpha = 0.9f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.PlayArrow,
+          contentDescription = "Play now",
+          tint = Color.White,
+          modifier = Modifier.size(18.dp),
         )
       }
     }
-    IconButton(onClick = onPlay, modifier = Modifier.size(30.dp)) {
-      Icon(
-        imageVector = Icons.Rounded.PlayArrow,
-        contentDescription = "Play now",
-        tint = Color.White,
-        modifier = Modifier.size(19.dp),
-      )
-    }
-    IconButton(onClick = onAdd, modifier = Modifier.size(30.dp)) {
-      Icon(
-        imageVector = Icons.Rounded.Add,
-        contentDescription = "Add to Up Next",
-        tint = Color(0xFFA5B4FC),
-        modifier = Modifier.size(18.dp),
-      )
+    IconButton(onClick = onAdd) {
+      Box(
+        modifier = Modifier
+          .size(32.dp)
+          .clip(CircleShape)
+          .background(Color.White.copy(alpha = 0.05f))
+          .border(1.dp, HairlineBorder, CircleShape),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Add,
+          contentDescription = "Add to Up Next",
+          tint = Color(0xFFE2E8F0),
+          modifier = Modifier.size(17.dp),
+        )
+      }
     }
   }
+}
+
+private var overlaySessionOpenCounter: Int = 0
+private fun nextOverlaySessionOpen(): Int {
+  overlaySessionOpenCounter += 1
+  return overlaySessionOpenCounter
 }
 
 @Composable

@@ -7,6 +7,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import com.example.flagship.DetectedStream
+import com.example.flagship.PlaybackSourceRouter
+import com.example.sync.WebSyncGuard
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -483,7 +486,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private var localBufferDebounceJob: Job? = null
   private var goPlayJob: Job? = null
   private var postGoVerifyJob: Job? = null
+  private var exoBufferFallbackJob: Job? = null
   private var lastTimestampMsgAtMs: Long = 0L
+  private val webSyncGuard = WebSyncGuard()
+  @Volatile private var activeStreamHeaders: Map<String, String> = emptyMap()
+  @Volatile private var activeStreamUserAgent: String = ""
 
   // Live active YouTube quality reported back by IFrame API (local per-device only)
   private val _activeYtQualityRaw = MutableStateFlow("")
@@ -1195,6 +1202,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         mediaTitle = cleanTitle,
         messageId = msgId,
         seq = presenceTracker.nextSeq(),
+        sourcePageUrl = updated.fallbackSourcePageUrl,
       )
     }
     showTransientStatusPill("Now playing: $cleanTitle")
@@ -1308,6 +1316,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   fun playDirectStreamUrl(url: String, title: String) {
     val cleanUrl = url.trim()
     if (cleanUrl.isBlank()) return
+    activeStreamHeaders = emptyMap()
+    activeStreamUserAgent = ""
     switchToDiscoveredVideo(
       SharedQueueItem(
         id = cleanUrl,
@@ -1318,6 +1328,82 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       ),
       fromRemote = false,
     )
+  }
+
+  /** Plays a sniffed direct stream with captured Referer/Origin/User-Agent/Cookie headers & sourcePageUrl fallback. */
+  fun playDirectStreamWithMeta(stream: DetectedStream) {
+    val cleanUrl = stream.url.trim()
+    if (cleanUrl.isBlank()) return
+    val s = _activeSession.value ?: return
+    val fallbackPage = stream.sourcePageUrl.ifBlank { stream.referer }.trim()
+    activeStreamHeaders = stream.toHttpHeadersMap()
+    activeStreamUserAgent = stream.userAgent.trim()
+    _youtubeErrorInfo.value = null
+    _natBlocked.value = false
+    httpMovieServer.stop()
+    webrtcHandle.release()
+
+    val cleanTitle = stream.title.ifBlank { "Web Stream" }
+    val updated = s.copy(
+      watchMode = WatchMode.DIRECT_URL,
+      hostStreamMode = HostStreamMode.SYNC_ONLY,
+      mediaRef = cleanUrl,
+      mediaTitle = cleanTitle,
+      fallbackSourcePageUrl = fallbackPage,
+    )
+    _activeSession.value = updated
+    smartSyncBrain.reset()
+    pendingSeekOnReadyMs = 0L
+    lastHostPosMs = 0L
+    lastHostSentAtMs = System.currentTimeMillis()
+    lastHostPlaying = true
+    _ytPositionMs.value = 0L
+    prepareMediaPlayer(updated)
+    applyLocalPlay(emitToPartner = false, posMs = 0L)
+
+    val actor = displayName.value
+    addSystemMessage("🎬 $actor played \"$cleanTitle\"")
+    if (!s.isSolo) {
+      val now = System.currentTimeMillis()
+      val msgId = newEventId()
+      changeVideoGuard.shouldAccept(msgId, now, now, syncController.clockOffsetMs)
+      emitEvent(
+        SyncEventType.CHANGE_VIDEO,
+        sentAtMs = now,
+        positionMs = 0L,
+        isPlaying = true,
+        watchMode = WatchMode.DIRECT_URL,
+        mediaRef = cleanUrl,
+        mediaTitle = cleanTitle,
+        messageId = msgId,
+        seq = presenceTracker.nextSeq(),
+        sourcePageUrl = fallbackPage,
+      )
+    }
+    showTransientStatusPill("Now playing: $cleanTitle")
+  }
+
+  private fun fallbackStreamToWebPage(reason: String) {
+    val s = _activeSession.value ?: return
+    val fallbackUrl = s.fallbackSourcePageUrl.trim()
+    if (fallbackUrl.isBlank() || s.watchMode == WatchMode.WEB_PAGE) return
+    exoBufferFallbackJob?.cancel()
+    exoBufferFallbackJob = null
+    activeStreamHeaders = emptyMap()
+    activeStreamUserAgent = ""
+    releaseExoPlayer()
+    val updated = s.copy(
+      watchMode = WatchMode.WEB_PAGE,
+      hostStreamMode = HostStreamMode.SYNC_ONLY,
+      mediaRef = fallbackUrl,
+      fallbackSourcePageUrl = "",
+    )
+    _activeSession.value = updated
+    _isBuffering.value = false
+    _isPlaying.value = false
+    webSyncGuard.onPageLoaded(System.currentTimeMillis())
+    showTransientStatusPill(reason)
+    addSystemMessage("🌐 Switched to Web Player automatically")
   }
 
   fun playAnywayFromHold() {
@@ -1980,6 +2066,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     webPageHandle.wipeSessionData()
     clearSessionWebTab()
     _activeYtQualityRaw.value = ""
+    exoBufferFallbackJob?.cancel()
+    exoBufferFallbackJob = null
+    activeStreamHeaders = emptyMap()
+    activeStreamUserAgent = ""
+    webSyncGuard.onPageLoaded(0L)
+    com.example.discovery.DiscoveryMixBuilder.clearSessionSeen()
     sameSceneSync.reset()
     flagshipSync.reset()
     _syncStatusBadge.value = ""
@@ -2767,6 +2859,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       context = getApplication(),
       slowNetAntiBuffer = forceSlowNet ?: slowNetAntiBuffer.value,
       useLanDataSource = useLan,
+      streamHeaders = activeStreamHeaders,
+      userAgent = activeStreamUserAgent,
     )
     player.addListener(object : Player.Listener {
       override fun onTracksChanged(tracks: Tracks) {
@@ -2808,7 +2902,26 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           if (_isPlaying.value && !suppressLocalBroadcast && !flagshipSync.isLocalBroadcastSuppressed(nowMs)) {
             handleLocalBufferingChanged(isBuffering = true, posMs = player.currentPosition.coerceAtLeast(0L))
           }
+          val fallbackUrl = _activeSession.value?.fallbackSourcePageUrl.orEmpty()
+          if (fallbackUrl.isNotBlank() && exoBufferFallbackJob?.isActive != true) {
+            exoBufferFallbackJob = viewModelScope.launch(Dispatchers.Default) {
+              delay(PlaybackSourceRouter.BUFFER_FALLBACK_TIMEOUT_MS)
+              if (_isBuffering.value && isAppInForeground &&
+                PlaybackSourceRouter.shouldAutoFallbackOnBufferTimeout(
+                  isBuffering = true,
+                  bufferingElapsedMs = PlaybackSourceRouter.BUFFER_FALLBACK_TIMEOUT_MS,
+                  fallbackWebPageUrl = _activeSession.value?.fallbackSourcePageUrl.orEmpty(),
+                )
+              ) {
+                withContext(Dispatchers.Main) {
+                  fallbackStreamToWebPage("Stream stalled — switched to Web Player")
+                }
+              }
+            }
+          }
         } else {
+          exoBufferFallbackJob?.cancel()
+          exoBufferFallbackJob = null
           cancelBufferingHint()
           if (playbackState == Player.STATE_READY) {
             handleLocalBufferingChanged(isBuffering = false, posMs = player.currentPosition.coerceAtLeast(0L))
@@ -2821,7 +2934,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
 
       override fun onPlayerError(error: PlaybackException) {
-        Log.e(TAG, "ExoPlayer error: ${error.message}")
+        Log.e(TAG, "ExoPlayer error (${error.errorCode}): ${error.message}")
+        val fallbackUrl = _activeSession.value?.fallbackSourcePageUrl.orEmpty()
+        if (PlaybackSourceRouter.shouldFallbackToWebPage(error.errorCode, fallbackUrl)) {
+          fallbackStreamToWebPage("Direct stream blocked — switched to Web Player")
+          return
+        }
         showTransientStatusPill("Playback error: ${error.errorCodeName}")
       }
     })
@@ -2862,6 +2980,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
 
   private fun releaseExoPlayer() {
+    exoBufferFallbackJob?.cancel()
+    exoBufferFallbackJob = null
     audioFx.release()
     exoPlayer?.release()
     exoPlayer = null
@@ -3331,14 +3451,17 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     if (posMs >= 0L) webPagePositionMs = posMs
     val now = System.currentTimeMillis()
     when (event) {
-      "waiting" -> {
+      "stall", "waiting" -> {
         lastWebPageVideoBuffering = true
         _isBuffering.value = true
-        if (!flagshipSync.isLocalBroadcastSuppressed(now) && _isPlaying.value) {
+        if (!flagshipSync.isLocalBroadcastSuppressed(now) &&
+          !webSyncGuard.isRemoteEchoSuppressed(now) &&
+          _isPlaying.value
+        ) {
           handleLocalBufferingChanged(isBuffering = true, posMs = webPagePositionMs)
         }
       }
-      "playing" -> {
+      "stall_recovered", "playing" -> {
         lastWebPageVideoBuffering = false
         _isBuffering.value = false
         handleLocalBufferingChanged(isBuffering = false, posMs = webPagePositionMs)
@@ -3347,18 +3470,30 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         if (posMs >= 0L) webPagePositionMs = posMs
       }
       "seeked" -> {
-        if (!suppressLocalBroadcast && !flagshipSync.isLocalBroadcastSuppressed(now) && canControlPlayback()) {
+        if (!suppressLocalBroadcast &&
+          !flagshipSync.isLocalBroadcastSuppressed(now) &&
+          !webSyncGuard.isRemoteEchoSuppressed(now) &&
+          canControlPlayback()
+        ) {
           applyLocalSeek(posMs, emitToPartner = true)
         }
       }
       "play" -> {
-        if (!suppressLocalBroadcast && !flagshipSync.isLocalBroadcastSuppressed(now)) {
+        if (!suppressLocalBroadcast &&
+          !flagshipSync.isLocalBroadcastSuppressed(now) &&
+          !webSyncGuard.shouldSuppressAutomatedStateToggle(now)
+        ) {
           _isPlaying.value = true
+          if (canControlPlayback()) initiateReadyBarrier(webPagePositionMs)
         }
       }
       "pause" -> {
-        if (!suppressLocalBroadcast && !flagshipSync.isLocalBroadcastSuppressed(now)) {
+        if (!suppressLocalBroadcast &&
+          !flagshipSync.isLocalBroadcastSuppressed(now) &&
+          !webSyncGuard.shouldSuppressAutomatedStateToggle(now)
+        ) {
           _isPlaying.value = false
+          if (canControlPlayback()) applyLocalPause(emitToPartner = true, posMs = webPagePositionMs)
         }
       }
     }
@@ -4252,6 +4387,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           sourceUrl = if (event.watchMode != WatchMode.YOUTUBE) event.mediaRef else "",
           watchMode = event.watchMode,
         )
+        if (event.sourcePageUrl.isNotBlank()) {
+          _activeSession.update { it?.copy(fallbackSourcePageUrl = event.sourcePageUrl) }
+        }
+        if (event.watchMode == WatchMode.WEB_PAGE) {
+          webSyncGuard.onPageLoaded(now)
+        }
         switchToDiscoveredVideo(incomingItem, fromRemote = true, senderLabel = event.senderName)
       }
       SyncEventType.QUEUE_SYNC -> {
@@ -4454,8 +4595,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       SyncEventType.SYNC_BUFFER_HOLD -> {
         if (event.isBuffering) {
           if (!flagshipSync.acceptAction(event.syncEpoch, event.actionSeq, event.originPeerId)) return
-          flagshipSync.suppressLocalBroadcastFor(now)
-          presenceTracker.suppressLocalEventsFor(FlagshipSyncEngine.ANTI_ECHO_SUPPRESS_MS, now)
+          flagshipSync.suppressLocalBroadcastFor(now, FlagshipSyncEngine.WEB_ECHO_SUPPRESS_MS)
+          webSyncGuard.onRemoteCommandApplied(now)
+          presenceTracker.suppressLocalEventsFor(FlagshipSyncEngine.WEB_ECHO_SUPPRESS_MS, now)
           goPlayJob?.cancel()
           scheduledPlayJob?.cancel()
           partnerBufferHoldActive = true
@@ -4681,6 +4823,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     t4Ms: Long = 0L,
     actionSeq: Long = 0L,
     originPeerId: String = selfSenderId,
+    sourcePageUrl: String = "",
   ) {
     val s = _activeSession.value ?: return
     if (s.isSolo) return
@@ -4722,6 +4865,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         t4Ms = t4Ms,
         actionSeq = actionSeq,
         originPeerId = originPeerId,
+        sourcePageUrl = sourcePageUrl,
       ),
     )
   }

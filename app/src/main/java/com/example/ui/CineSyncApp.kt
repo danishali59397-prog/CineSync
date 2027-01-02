@@ -1088,6 +1088,7 @@ private fun PlayerRoomRoute(
     onRemoveQueuedVideo = viewModel::removeFromSharedQueue,
     onSyncWebPage = viewModel::syncWebPage,
     onPlayDirectStream = viewModel::playDirectStreamUrl,
+    onPlayDirectStreamMeta = viewModel::playDirectStreamWithMeta,
     pinnedMessageId = pinnedMessageId,
     myMood = myMood,
     partnerLiveMood = partnerLiveMood,

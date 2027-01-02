@@ -69,6 +69,7 @@ object SyncJson {
     if (event.t4Ms > 0L) appendLong("t4", event.t4Ms)
     if (event.actionSeq > 0L) appendLong("asq", event.actionSeq)
     if (event.originPeerId.isNotBlank()) appendField("opid", event.originPeerId.take(48))
+    if (event.sourcePageUrl.isNotBlank()) appendField("spu", event.sourcePageUrl.take(512))
     append('}')
   }
 
@@ -117,6 +118,7 @@ object SyncJson {
       t4Ms = map.long("t4"),
       actionSeq = map.long("asq"),
       originPeerId = map.string("opid"),
+      sourcePageUrl = map.string("spu"),
     )
   }
 

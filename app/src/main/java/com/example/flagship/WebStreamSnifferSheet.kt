@@ -194,13 +194,20 @@ fun WebStreamSnifferSheet(
         if (cleaned.isNotBlank() && cleaned != "null") {
           val ua = runCatching { view.settings.userAgentString }.getOrDefault("")
           cleaned.lines().map { it.trim() }.filter { it.startsWith("http") }.forEach { url ->
-            val cookie = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+            val streamCookie = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+            val pageCookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl).orEmpty() }.getOrDefault("")
+            val mergedCookie = listOf(streamCookie, pageCookie).filter { it.isNotBlank() }.distinct().joinToString("; ")
             val hit = StreamSnifferFilter.inspect(
               rawUrl = url,
-              requestHeaders = if (ua.isNotBlank()) mapOf("User-Agent" to ua) else emptyMap(),
+              requestHeaders = buildMap {
+                if (ua.isNotBlank()) put("User-Agent", ua)
+                if (currentPageUrl.isNotBlank()) put("Referer", currentPageUrl)
+                val origin = PlaybackSourceRouter.originFromUrl(currentPageUrl)
+                if (origin.isNotBlank()) put("Origin", origin)
+              },
               pageUrl = currentPageUrl,
               pageTitle = currentPageTitle,
-              cookie = cookie,
+              cookie = mergedCookie,
             )
             if (hit != null) {
               recordDetectedStream(hit)
@@ -470,13 +477,23 @@ fun WebStreamSnifferSheet(
                 request: WebResourceRequest?,
               ): WebResourceResponse? {
                 val reqUrl = request?.url?.toString().orEmpty()
-                val cookie = runCatching { CookieManager.getInstance().getCookie(reqUrl).orEmpty() }.getOrDefault("")
+                val streamCookie = runCatching { CookieManager.getInstance().getCookie(reqUrl).orEmpty() }.getOrDefault("")
+                val pageCookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl).orEmpty() }.getOrDefault("")
+                val mergedCookie = listOf(streamCookie, pageCookie).filter { it.isNotBlank() }.distinct().joinToString("; ")
+                val reqHeaders = request?.requestHeaders.orEmpty().toMutableMap()
+                if (reqHeaders.keys.none { it.equals("Referer", ignoreCase = true) } && currentPageUrl.isNotBlank()) {
+                  reqHeaders["Referer"] = currentPageUrl
+                }
+                if (reqHeaders.keys.none { it.equals("Origin", ignoreCase = true) }) {
+                  val origin = PlaybackSourceRouter.originFromUrl(currentPageUrl)
+                  if (origin.isNotBlank()) reqHeaders["Origin"] = origin
+                }
                 val hit = StreamSnifferFilter.inspect(
                   rawUrl = reqUrl,
-                  requestHeaders = request?.requestHeaders.orEmpty(),
+                  requestHeaders = reqHeaders,
                   pageUrl = currentPageUrl,
                   pageTitle = currentPageTitle,
-                  cookie = cookie,
+                  cookie = mergedCookie,
                 )
                 if (hit != null) {
                   view?.post { recordDetectedStream(hit) }
