@@ -23,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -1580,6 +1581,7 @@ private fun ProMenuActionChip(
 fun ChatCornerToast(
   message: ChatMessage?,
   onClick: () -> Unit,
+  isFullscreenTranslucent: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   AnimatedVisibility(
@@ -1589,38 +1591,67 @@ fun ChatCornerToast(
     modifier = modifier,
   ) {
     if (message != null) {
-      Surface(
-        onClick = onClick,
-        color = GlassPillSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-          .widthIn(max = 260.dp)
-          .padding(12.dp)
-          .testTag("chat_preview_toast"),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+      val toastSpoiler = SpoilerChatCodec.isSpoiler(message.text)
+      val toastText = if (toastSpoiler) {
+        "💬 ${message.senderName}: Spoiler"
+      } else {
+        "💬 ${message.senderName}: ${message.text}"
+      }
+      if (isFullscreenTranslucent) {
+        // Non-blocking touch-through translucent pill for landscape fullscreen playback
+        Box(
+          modifier = Modifier
+            .widthIn(max = 280.dp)
+            .padding(12.dp)
+            .background(
+              color = Color.Black.copy(alpha = 0.72f),
+              shape = RoundedCornerShape(16.dp),
+            )
+            .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("chat_preview_toast"),
         ) {
-          Box(
-            modifier = Modifier
-              .size(8.dp)
-              .background(MaterialTheme.colorScheme.secondary, CircleShape),
-          )
-          val toastSpoiler = SpoilerChatCodec.isSpoiler(message.text)
           Text(
-            text = if (toastSpoiler) {
-              "💬 ${message.senderName}: Spoiler — tap to open"
-            } else {
-              "💬 ${message.senderName}: ${message.text}"
-            },
+            text = toastText,
             style = MaterialTheme.typography.bodySmall,
-            color = if (toastSpoiler) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            color = if (toastSpoiler) MaterialTheme.colorScheme.error else Color.White,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
           )
+        }
+      } else {
+        Surface(
+          onClick = onClick,
+          color = GlassPillSurface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+          shape = RoundedCornerShape(16.dp),
+          modifier = Modifier
+            .widthIn(max = 260.dp)
+            .padding(12.dp)
+            .testTag("chat_preview_toast"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .size(8.dp)
+                .background(MaterialTheme.colorScheme.secondary, CircleShape),
+            )
+            Text(
+              text = if (toastSpoiler) {
+                "💬 ${message.senderName}: Spoiler — tap to open"
+              } else {
+                toastText
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = if (toastSpoiler) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
       }
     }

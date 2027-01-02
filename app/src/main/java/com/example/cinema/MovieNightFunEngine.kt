@@ -130,6 +130,11 @@ object CinemaHaptics {
     pulseInternal(context, durationMs = 65L, amplitude = 150)
   }
 
+  fun pulseFxImpact(context: Context, enabled: Boolean) {
+    if (!enabled) return
+    pulseInternal(context, durationMs = 60L, amplitude = 180)
+  }
+
   private fun pulseInternal(context: Context, durationMs: Long, amplitude: Int) {
     try {
       val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

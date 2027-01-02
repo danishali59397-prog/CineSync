@@ -187,8 +187,8 @@ import com.example.ui.components.ChatDrawerOverlay
 import com.example.ui.components.CinemaFxMenuButton
 import com.example.ui.components.CinemaFxOverlay
 import com.example.ui.components.CinemaTypingBar
+import androidx.compose.material.icons.rounded.Search
 import com.example.ui.components.DiscoveryDrawerOverlay
-import com.example.ui.components.FloatingSearchHandle
 import com.example.ui.components.NewMessageJumpPill
 import com.example.ui.components.PartnerTypingPill
 import com.example.ui.components.FloatingReactionsLayer
@@ -431,6 +431,14 @@ fun PlayerRoomScreen(
   // Flagship Sub-Second Sync
   syncStatusBadge: String = "",
   onWebPageVideoSyncEvent: (String, Long) -> Unit = { _, _ -> },
+  activeYtQualityRaw: String = "",
+  onYtQualityChanged: (String) -> Unit = {},
+  onSelectExoQualityCap: (YouTubePlaybackQuality) -> Unit = {},
+  onSendTimestamp: (() -> Unit)? = null,
+  sessionWebTabUrl: String = "https://www.google.com",
+  sessionWebTabState: android.os.Bundle? = null,
+  onUpdateWebTabUrl: (String) -> Unit = {},
+  onSaveWebTabState: (android.os.Bundle) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -764,6 +772,7 @@ fun PlayerRoomScreen(
               onReady = onYtReady,
               onStateChanged = onYtStateChanged,
               onError = onYtError,
+              onQualityChanged = onYtQualityChanged,
               modifier = Modifier
                 .fillMaxSize()
                 .then(videoScaleModifier),
@@ -773,6 +782,7 @@ fun PlayerRoomScreen(
               url = session.mediaRef,
               handle = syncedWebPageHandle,
               showReloadPill = true,
+              wipeOnDispose = true,
               onDirectStreamDetected = { streamUrl ->
                 onPlayDirectStream(streamUrl, session.mediaTitle.ifBlank { "Web Stream" })
               },
@@ -1190,13 +1200,18 @@ fun PlayerRoomScreen(
                         lastInteractionMs = System.currentTimeMillis()
                       },
                     )
-                    if (session.watchMode == WatchMode.YOUTUBE) {
+                    if (session.watchMode == WatchMode.YOUTUBE || isExoPlayerMode) {
                       YouTubeQualityPillButton(
                         selectedQuality = ytPreferredQuality,
+                        activeQualityRaw = if (session.watchMode == WatchMode.YOUTUBE) activeYtQualityRaw else "",
                         onSelectQuality = { quality ->
                           ytPreferredQuality = quality
                           YouTubeQualityPrefs.save(context, quality)
-                          ytHandle.setPlaybackQuality(quality)
+                          if (session.watchMode == WatchMode.YOUTUBE) {
+                            ytHandle.setPlaybackQuality(quality)
+                          } else {
+                            onSelectExoQualityCap(quality)
+                          }
                           lastInteractionMs = System.currentTimeMillis()
                         },
                         onMenuExpandedChange = { open ->
@@ -1893,6 +1908,7 @@ fun PlayerRoomScreen(
                 portraitReplyingTo = null
               },
               onGetCurrentPositionMs = onGetCurrentPositionMs,
+              onSendTimestamp = onSendTimestamp,
               onOpenDoodlePad = {
                 portraitExtrasTrayOpen = false
                 showDoodlePad = true
@@ -1989,36 +2005,17 @@ fun PlayerRoomScreen(
               },
             )
           }
-          if (!session.isSolo) {
-            LiveMoodPill(
-              myMood = myMood,
-              partnerMood = partnerLiveMood,
-              onSelectMood = onSelectMood,
+          IconButton(
+            onClick = { showDiscoveryDrawer = true },
+            modifier = Modifier.testTag("top_bar_search_button"),
+          ) {
+            Icon(
+              Icons.Rounded.Search,
+              contentDescription = "Search videos or open Web",
+              tint = SyncCyan,
             )
-            Spacer(Modifier.width(4.dp))
-            Surface(
-              onClick = onToggleFocusMode,
-              color = if (cinemaFocusMode) SyncCyan.copy(alpha = 0.22f) else OledSurfaceElevated,
-              border = BorderStroke(0.8.dp, if (cinemaFocusMode) SyncCyan else OledBorder),
-              shape = RoundedCornerShape(999.dp),
-              modifier = Modifier
-                .heightIn(min = 48.dp)
-                .testTag("portrait_focus_toggle"),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-              ) {
-                Text(
-                  text = if (cinemaFocusMode) "Chat" else "Focus",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = if (cinemaFocusMode) SyncCyan else MaterialTheme.colorScheme.onBackground,
-                  fontWeight = FontWeight.SemiBold,
-                )
-              }
-            }
-            Spacer(Modifier.width(2.dp))
+          }
+          if (!session.isSolo) {
             CinemaFxMenuButton(
               fxCooldownUntilMs = fxCooldownUntilMs,
               isFxActive = activeCinemaFx != null,
@@ -2172,6 +2169,7 @@ fun PlayerRoomScreen(
         ChatCornerToast(
           message = latestToastMessage,
           onClick = onToggleChat,
+          isFullscreenTranslucent = true,
           modifier = Modifier
             .align(Alignment.BottomEnd)
             .padding(end = 16.dp, bottom = if (hudVisible) 76.dp else 72.dp),
@@ -2291,13 +2289,18 @@ fun PlayerRoomScreen(
                   modifier = Modifier.padding(end = 2.dp),
                 )
               }
-              if (session.watchMode == WatchMode.YOUTUBE && session.mediaRef.isNotBlank()) {
+              if ((session.watchMode == WatchMode.YOUTUBE || isExoPlayerMode) && session.mediaRef.isNotBlank()) {
                 YouTubeQualityPillButton(
                   selectedQuality = ytPreferredQuality,
+                  activeQualityRaw = if (session.watchMode == WatchMode.YOUTUBE) activeYtQualityRaw else "",
                   onSelectQuality = { quality ->
                     ytPreferredQuality = quality
                     YouTubeQualityPrefs.save(context, quality)
-                    ytHandle.setPlaybackQuality(quality)
+                    if (session.watchMode == WatchMode.YOUTUBE) {
+                      ytHandle.setPlaybackQuality(quality)
+                    } else {
+                      onSelectExoQualityCap(quality)
+                    }
                     lastInteractionMs = System.currentTimeMillis()
                   },
                   onMenuExpandedChange = { open ->
@@ -2539,6 +2542,7 @@ fun PlayerRoomScreen(
               showQuickTypeBar = false
             },
             onGetCurrentPositionMs = onGetCurrentPositionMs,
+            onSendTimestamp = onSendTimestamp,
             onOpenDoodlePad = {
               showQuickTypeBar = false
               showDoodlePad = true
@@ -2589,14 +2593,7 @@ fun PlayerRoomScreen(
       }
     }
 
-    // LAYER 4: Draggable Side Floating Search Handle + Space-Saving Suggestions/Queue/Web Drawer
-    if (!inPipMode && !isLocked && !showDiscoveryDrawer) {
-      FloatingSearchHandle(
-        onClick = { showDiscoveryDrawer = true },
-        modifier = Modifier.fillMaxSize(),
-      )
-    }
-
+    // LAYER 4: Space-Saving Suggestions / Queue / Web Drawer (opened from top-bar Search icon)
     DiscoveryDrawerOverlay(
       visible = showDiscoveryDrawer && !inPipMode,
       isFullscreen = isFullscreenOrPip,
@@ -2618,6 +2615,10 @@ fun PlayerRoomScreen(
         showDiscoveryDrawer = false
         onPlayDirectStream(url, title)
       },
+      sessionWebTabUrl = sessionWebTabUrl,
+      sessionWebTabState = sessionWebTabState,
+      onUpdateWebTabUrl = onUpdateWebTabUrl,
+      onSaveWebTabState = onSaveWebTabState,
       modifier = if (isFullscreenOrPip) {
         Modifier.fillMaxSize()
       } else {

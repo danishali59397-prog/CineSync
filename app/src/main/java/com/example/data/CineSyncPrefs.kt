@@ -96,13 +96,9 @@ class CineSyncPrefs(private val context: Context) {
     )
   }
 
-  val recentRooms: Flow<List<RecentRoom>> = context.cineSyncDataStore.data.map { prefs ->
-    decodeRecentRooms(prefs[keyRecentRooms].orEmpty())
-  }
+  val recentRooms: Flow<List<RecentRoom>> = context.cineSyncDataStore.data.map { emptyList() }
 
-  val watchHistory: Flow<List<WatchHistoryEntry>> = context.cineSyncDataStore.data.map { prefs ->
-    WatchHistoryCodec.decodeHistory(prefs[keyWatchHistory].orEmpty())
-  }
+  val watchHistory: Flow<List<WatchHistoryEntry>> = context.cineSyncDataStore.data.map { emptyList() }
 
   val moodTheme: Flow<CinemaMoodTheme> = context.cineSyncDataStore.data.map { prefs ->
     CinemaMoodTheme.entries.firstOrNull { it.name == prefs[keyMoodTheme] }
@@ -253,37 +249,42 @@ class CineSyncPrefs(private val context: Context) {
     }
   }
 
-  suspend fun upsertWatchHistory(entry: WatchHistoryEntry) {
-    context.cineSyncDataStore.edit { prefs ->
-      val current = WatchHistoryCodec.decodeHistory(prefs[keyWatchHistory].orEmpty())
-      val updated = WatchHistoryCodec.upsertHistory(current, entry)
-      prefs[keyWatchHistory] = WatchHistoryCodec.encodeHistory(updated)
-    }
-  }
+  /** Zero-history privacy mode: never save watch history, recent rooms, or search history. */
+  suspend fun upsertWatchHistory(@Suppress("UNUSED_PARAMETER") entry: WatchHistoryEntry) = Unit
 
-  suspend fun removeWatchHistory(key: String) {
-    context.cineSyncDataStore.edit { prefs ->
-      val current = WatchHistoryCodec.decodeHistory(prefs[keyWatchHistory].orEmpty())
-        .filterNot { it.key == key }
-      prefs[keyWatchHistory] = WatchHistoryCodec.encodeHistory(current)
-    }
-  }
+  suspend fun removeWatchHistory(@Suppress("UNUSED_PARAMETER") key: String) = Unit
 
-  suspend fun addRecentRoom(room: RecentRoom) {
-    context.cineSyncDataStore.edit { prefs ->
-      val current = decodeRecentRooms(prefs[keyRecentRooms].orEmpty()).toMutableList()
-      current.removeAll { it.roomCode == room.roomCode }
-      current.add(0, room.copy(lastUsedMs = System.currentTimeMillis()))
-      val trimmed = current.take(MAX_RECENT_ROOMS)
-      prefs[keyRecentRooms] = encodeRecentRooms(trimmed)
-    }
-  }
+  suspend fun addRecentRoom(@Suppress("UNUSED_PARAMETER") room: RecentRoom) = Unit
 
-  suspend fun removeRecentRoom(roomCode: String) {
-    context.cineSyncDataStore.edit { prefs ->
-      val current = decodeRecentRooms(prefs[keyRecentRooms].orEmpty())
-        .filterNot { it.roomCode == roomCode }
-      prefs[keyRecentRooms] = encodeRecentRooms(current)
+  suspend fun removeRecentRoom(@Suppress("UNUSED_PARAMETER") roomCode: String) = Unit
+
+  /** Silently purges legacy watch history, recent rooms, and any saved search/history keys on launch. */
+  suspend fun purgeLegacyHistory() {
+    runCatching {
+      context.cineSyncDataStore.edit { prefs ->
+        prefs.remove(keyWatchHistory)
+        prefs.remove(keyRecentRooms)
+        val extraKeys = prefs.asMap().keys.filter { key ->
+          val name = key.name.lowercase()
+          name.contains("history") || name.contains("recent_room") || name.contains("search_quer") || name.contains("saved_url")
+        }
+        for (k in extraKeys) {
+          prefs.remove(k)
+        }
+      }
+    }
+    runCatching {
+      val sp = context.getSharedPreferences("cinesync_prefs", Context.MODE_PRIVATE)
+      val editor = sp.edit()
+      var changed = false
+      for (key in sp.all.keys) {
+        val lower = key.lowercase()
+        if (lower.contains("history") || lower.contains("recent_room") || lower.contains("search_quer") || lower.contains("saved_url")) {
+          editor.remove(key)
+          changed = true
+        }
+      }
+      if (changed) editor.apply()
     }
   }
 

@@ -117,18 +117,63 @@ enum class YouTubePlaybackQuality(
     }
 
     fun buildSetQualityJs(quality: YouTubePlaybackQuality): String = "csSetQuality('${quality.key}')"
+
+    /**
+     * ABR viewport-box cap applied inside YouTube WebView for lower quality tiers so YouTube's
+     * ABR reliably drops down to the selected tier. Scaled back to fill 100% via CSS transform.
+     */
+    fun abrViewportBox(quality: YouTubePlaybackQuality): Pair<Int, Int>? = when (quality) {
+      P360 -> 320 to 180
+      P480 -> 480 to 270
+      AUTO, P720, P1080 -> null
+    }
+
+    /** ExoPlayer TrackSelectionParameters max video size (width x height). Null = unconstrained. */
+    fun exoMaxVideoSize(quality: YouTubePlaybackQuality): Pair<Int, Int>? = when (quality) {
+      AUTO -> null
+      P360 -> 640 to 360
+      P480 -> 854 to 480
+      P720 -> 1280 to 720
+      P1080 -> 1920 to 1080
+    }
+
+    /** Maps YouTube IFrame quality keys (from getPlaybackQuality/onPlaybackQualityChange) to short UI label. */
+    fun qualityKeyToLabel(raw: String?): String = when (raw?.trim()?.lowercase().orEmpty()) {
+      "tiny" -> "144p"
+      "small" -> "240p"
+      "medium" -> "360p"
+      "large" -> "480p"
+      "hd720" -> "720p"
+      "hd1080" -> "1080p"
+      "hd1440" -> "1440p"
+      "hd2160", "highres" -> "4K"
+      else -> ""
+    }
+
+    /** Formats UI pill label: e.g. "Auto • 720p" when active resolution is known, else "Auto" / "360p". */
+    fun formatQualityBadge(selected: YouTubePlaybackQuality, activeRaw: String?): String {
+      val resolved = qualityKeyToLabel(activeRaw)
+      return when {
+        selected == AUTO && resolved.isNotEmpty() -> "Auto • $resolved"
+        selected == AUTO -> "Auto"
+        resolved.isNotEmpty() && !resolved.equals(selected.label, ignoreCase = true) -> "${selected.pillLabel} • $resolved"
+        else -> selected.pillLabel
+      }
+    }
   }
 }
 
-/** Local-only SharedPreferences store for preferred YouTube quality (never synced). */
+/** Local-only SharedPreferences store for preferred video quality (never synced). */
 object YouTubeQualityPrefs {
   const val PREFS_NAME = "cinesync_prefs"
+  const val KEY_PREFERRED_VIDEO_QUALITY = "preferred_video_quality"
   const val KEY_PREFERRED_YT_QUALITY = "preferred_yt_quality"
 
   fun load(context: Context): YouTubePlaybackQuality {
     val raw = runCatching {
-      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .getString(KEY_PREFERRED_YT_QUALITY, YouTubePlaybackQuality.AUTO.key)
+      val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      sp.getString(KEY_PREFERRED_VIDEO_QUALITY, null)
+        ?: sp.getString(KEY_PREFERRED_YT_QUALITY, YouTubePlaybackQuality.AUTO.key)
     }.getOrNull()
     return YouTubePlaybackQuality.fromKey(raw)
   }
@@ -137,7 +182,7 @@ object YouTubeQualityPrefs {
     runCatching {
       context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
-        .putString(KEY_PREFERRED_YT_QUALITY, quality.key)
+        .putString(KEY_PREFERRED_VIDEO_QUALITY, quality.key)
         .apply()
     }
   }
@@ -147,6 +192,7 @@ class YouTubeBridge(
   private val onReady: () -> Unit,
   private val onState: (stateCode: Int, posMs: Long, durationMs: Long) -> Unit,
   private val onError: (code: Int) -> Unit,
+  private val onQuality: (rawQuality: String) -> Unit = {},
 ) {
   @JavascriptInterface
   fun onPlayerReady(durationSec: Double) {
@@ -170,6 +216,11 @@ class YouTubeBridge(
       currentMs.coerceAtLeast(0L),
       durationMs.coerceAtLeast(0L),
     )
+  }
+
+  @JavascriptInterface
+  fun onActiveQuality(rawQuality: String) {
+    onQuality(rawQuality)
   }
 
   @JavascriptInterface
@@ -220,7 +271,7 @@ class YouTubePlayerHandle {
     webView?.post { webView?.evaluateJavascript("csPause()", null) }
   }
 
-  /** Atomically pauses and snaps to [exactMs] in JS while suppressing echo callbacks for 1200ms. */
+  /** Atomically pauses and snaps to [exactMs] in JS while suppressing echo callbacks for 1400ms. */
   fun pauseAndLock(exactMs: Long) {
     val safePos = exactMs.coerceAtLeast(0L)
     lastShouldPlay = false
@@ -228,6 +279,36 @@ class YouTubePlayerHandle {
     lastRemoteSeekAtMs = System.currentTimeMillis()
     lastRemoteSeekTargetMs = safePos
     webView?.post { webView?.evaluateJavascript("pauseAndLock($safePos)", null) }
+  }
+
+  /** Two-phase prepare: seeks to [exactMs] and holds paused. */
+  fun prepareAt(exactMs: Long) {
+    val safePos = exactMs.coerceAtLeast(0L)
+    lastShouldPlay = false
+    lastKnownPosMs = safePos
+    lastRemoteSeekAtMs = System.currentTimeMillis()
+    lastRemoteSeekTargetMs = safePos
+    webView?.post { webView?.evaluateJavascript("cinesyncPrepareAt($safePos)", null) }
+  }
+
+  /** Precision in-JS scheduled start using performance.now() + setTimeout. */
+  fun playAt(exactMs: Long, delayMs: Long) {
+    val safePos = exactMs.coerceAtLeast(0L)
+    val safeDelay = delayMs.coerceIn(0L, 2_000L)
+    lastShouldPlay = true
+    lastKnownPosMs = safePos
+    lastRemoteSeekAtMs = System.currentTimeMillis()
+    lastRemoteSeekTargetMs = safePos
+    webView?.post { webView?.evaluateJavascript("cinesyncPlayAt($safePos, $safeDelay)", null) }
+  }
+
+  fun wipeSessionData() {
+    webView?.post {
+      runCatching {
+        webView?.clearHistory()
+        webView?.clearFormData()
+      }
+    }
   }
 
   /** Applies GPU-accelerated CSS brightness filter strictly on #player inside the WebView. */
@@ -317,6 +398,7 @@ fun YouTubePlayerHost(
   onReady: () -> Unit,
   onStateChanged: (stateCode: Int, isPlaying: Boolean, isBuffering: Boolean, posMs: Long, durationMs: Long) -> Unit,
   onError: (Int) -> Unit,
+  onQualityChanged: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val safeId = remember(videoId) {
@@ -327,6 +409,7 @@ fun YouTubePlayerHost(
   val latestOnReady by rememberUpdatedState(onReady)
   val latestOnState by rememberUpdatedState(onStateChanged)
   val latestOnError by rememberUpdatedState(onError)
+  val latestOnQuality by rememberUpdatedState(onQualityChanged)
   val latestInPip by rememberUpdatedState(inPipMode)
 
   // Track the exact initial videoId baked into HTML so loadDataWithBaseURL runs EXACTLY ONCE
@@ -374,6 +457,10 @@ fun YouTubePlayerHost(
       handle.webView?.apply {
         evaluateJavascript("csSetActive(false)", null)
         stopLoading()
+        runCatching {
+          clearHistory()
+          clearFormData()
+        }
         removeJavascriptInterface("CineSyncYT")
         destroy()
       }
@@ -400,6 +487,8 @@ fun YouTubePlayerHost(
           allowContentAccess = false
           mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
           cacheMode = WebSettings.LOAD_DEFAULT
+          @Suppress("DEPRECATION")
+          saveFormData = false
           // Keep standard Android Chrome WebView User-Agent (do NOT override)
         }
         // Enable cookies + third-party cookies required by YouTube embedded players
@@ -456,6 +545,11 @@ fun YouTubePlayerHost(
               }
             }
           },
+          onQuality = { rawQ ->
+            post {
+              latestOnQuality(rawQ)
+            }
+          },
         )
         addJavascriptInterface(bridge, "CineSyncYT")
         handle.webView = this
@@ -499,7 +593,8 @@ internal fun buildYouTubeEmbedHtml(
       <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
       <meta name="referrer" content="$refPolicy">
       <style>
-        html,body,#playerHost,#player,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden;display:block;}
+        html,body,#playerHost{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden;position:relative;}
+        #player,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden;display:block;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);transform-origin:center center;}
       </style>
     </head>
     <body>
@@ -522,11 +617,13 @@ internal fun buildYouTubeEmbedHtml(
         var hostActive = true;
         var lastRemoteSeekAtMs = 0;
         var lastRemoteSeekTargetSec = -1;
-        var REMOTE_SEEK_IGNORE_MS = 1200;
+        var REMOTE_SEEK_IGNORE_MS = 1400;
         var lastBridgeEmitAtMs = 0;
+        var lastReportedQuality = '';
         var currentBrightnessFilter = 'none';
         var pollTimer = null;
         var seekVerifyTimer = null;
+        var scheduledGoTimer = null;
         var APP_ORIGIN = '$origin';
         var ENCODED_ORIGIN = encodeURIComponent(APP_ORIGIN);
         var PRIMARY_HOST = '$primaryHost';
@@ -626,16 +723,24 @@ internal fun buildYouTubeEmbedHtml(
                   var sinceSeek = lastRemoteSeekAtMs > 0 ? (Date.now() - lastRemoteSeekAtMs) : 999999;
                   if (e.data === 1) {
                     if (hostActive) startPollLoop();
-                    applyQualityHint(preferredQuality);
+                    applyQualityHint(preferredQuality, false);
+                    reportActiveQuality();
                   } else if (e.data === 3) {
                     csStopPoll();
-                    applyQualityHint(preferredQuality);
+                    applyQualityHint(preferredQuality, false);
                     if (sinceSeek < REMOTE_SEEK_IGNORE_MS) return;
                   } else {
                     csStopPoll();
                     if (sinceSeek < REMOTE_SEEK_IGNORE_MS && (e.data === 2 || e.data === -1)) return;
                   }
                   safeEmitState(e.data);
+                },
+                onPlaybackQualityChange: function(e) {
+                  if (e && typeof e.data === 'string' && e.data.length > 0) {
+                    emitQualityIfChanged(e.data);
+                  } else {
+                    reportActiveQuality();
+                  }
                 },
                 onError: function(e) {
                   try {
@@ -725,6 +830,60 @@ internal fun buildYouTubeEmbedHtml(
           }
         }
 
+        function emitQualityIfChanged(q) {
+          if (!q || typeof q !== 'string' || q === lastReportedQuality) return;
+          lastReportedQuality = q;
+          try {
+            if (window.CineSyncYT && window.CineSyncYT.onActiveQuality) {
+              window.CineSyncYT.onActiveQuality(q);
+            }
+          } catch (_) {}
+        }
+
+        function reportActiveQuality() {
+          try {
+            if (player && player.getPlaybackQuality) {
+              var q = player.getPlaybackQuality();
+              if (q && q !== 'unknown') emitQualityIfChanged(q);
+            }
+          } catch (_) {}
+        }
+
+        function cinesyncApplyAbrCap(q) {
+          try {
+            var host = document.getElementById('playerHost');
+            var el = document.getElementById('player');
+            if (!host || !el) return;
+            var box = null;
+            if (q === 'medium') box = { w: 320, h: 180 };
+            else if (q === 'large') box = { w: 480, h: 270 };
+            if (!box) {
+              el.style.width = '100%';
+              el.style.height = '100%';
+              el.style.transform = 'translate(-50%, -50%) scale(1)';
+              return;
+            }
+            var hw = host.clientWidth || window.innerWidth || box.w;
+            var hh = host.clientHeight || window.innerHeight || box.h;
+            var scaleX = hw / box.w;
+            var scaleY = hh / box.h;
+            var scale = Math.max(scaleX, scaleY);
+            if (!isFinite(scale) || scale <= 0) scale = 1;
+            el.style.width = box.w + 'px';
+            el.style.height = box.h + 'px';
+            el.style.transform = 'translate(-50%, -50%) scale(' + scale.toFixed(4) + ')';
+          } catch (_) {}
+        }
+
+        window.addEventListener('resize', function() {
+          cinesyncApplyAbrCap(preferredQuality);
+        });
+
+        function clearScheduledTimers() {
+          if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
+          if (scheduledGoTimer) { clearTimeout(scheduledGoTimer); scheduledGoTimer = null; }
+        }
+
         function pauseAndLock(exactMs) {
           var targetMs = Math.max(0, Number(exactMs) || 0);
           var targetSec = clampSec(targetMs / 1000.0);
@@ -732,15 +891,72 @@ internal fun buildYouTubeEmbedHtml(
           pendingStartSec = targetSec;
           lastRemoteSeekAtMs = Date.now();
           lastRemoteSeekTargetSec = targetSec;
+          clearScheduledTimers();
           csStopPoll();
           if (playerReady && player) {
             try {
               if (player.pauseVideo) player.pauseVideo();
               var cur = player.getCurrentTime ? (player.getCurrentTime() || 0) : targetSec;
-              if (Math.abs((cur * 1000.0) - targetMs) > 250 && player.seekTo) {
+              if (Math.abs((cur * 1000.0) - targetMs) > 150 && player.seekTo) {
                 player.seekTo(targetSec, true);
               }
             } catch (_) {}
+          }
+        }
+
+        function cinesyncPauseAt(exactMs) {
+          pauseAndLock(exactMs);
+        }
+
+        function cinesyncPrepareAt(exactMs) {
+          var targetMs = Math.max(0, Number(exactMs) || 0);
+          var targetSec = clampSec(targetMs / 1000.0);
+          pendingShouldPlay = false;
+          pendingStartSec = targetSec;
+          lastRemoteSeekAtMs = Date.now();
+          lastRemoteSeekTargetSec = targetSec;
+          clearScheduledTimers();
+          csStopPoll();
+          if (playerReady && player) {
+            try {
+              if (player.pauseVideo) player.pauseVideo();
+              if (player.seekTo) player.seekTo(targetSec, true);
+            } catch (_) {}
+          }
+        }
+
+        function cinesyncPlayAt(exactMs, delayMs) {
+          var targetMs = Math.max(0, Number(exactMs) || 0);
+          var targetSec = clampSec(targetMs / 1000.0);
+          var waitMs = Math.max(0, Math.min(2000, Number(delayMs) || 0));
+          pendingShouldPlay = true;
+          pendingStartSec = targetSec;
+          lastRemoteSeekAtMs = Date.now();
+          lastRemoteSeekTargetSec = targetSec;
+          clearScheduledTimers();
+          var startWall = (window.performance && performance.now) ? performance.now() : Date.now();
+          var fire = function() {
+            scheduledGoTimer = null;
+            if (!playerReady || !player) return;
+            try {
+              var cur = player.getCurrentTime ? (player.getCurrentTime() || 0) : targetSec;
+              if (Math.abs((cur * 1000.0) - targetMs) > 180 && player.seekTo) {
+                player.seekTo(targetSec, true);
+              }
+              if (player.playVideo) player.playVideo();
+            } catch (_) {}
+          };
+          if (waitMs <= 8) {
+            fire();
+          } else {
+            scheduledGoTimer = setTimeout(function() {
+              var elapsed = ((window.performance && performance.now) ? performance.now() : Date.now()) - startWall;
+              if (elapsed + 4 < waitMs) {
+                scheduledGoTimer = setTimeout(fire, Math.max(0, waitMs - elapsed));
+              } else {
+                fire();
+              }
+            }, Math.max(0, waitMs - 6));
           }
         }
 
@@ -758,7 +974,7 @@ internal fun buildYouTubeEmbedHtml(
           pendingShouldPlay = !!shouldPlay;
           lastRemoteSeekAtMs = Date.now();
           lastRemoteSeekTargetSec = target;
-          if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
+          clearScheduledTimers();
           if (playerReady && player && player.seekTo) {
             try {
               player.seekTo(target, true);
@@ -783,8 +999,16 @@ internal fun buildYouTubeEmbedHtml(
           try {
             var r = Number(rate);
             if (!isFinite(r)) r = 1.0;
-            r = Math.max(0.92, Math.min(1.08, r));
+            r = Math.max(0.25, Math.min(2.0, r));
             if (playerReady && player && player.setPlaybackRate) {
+              var avail = player.getAvailablePlaybackRates ? player.getAvailablePlaybackRates() : null;
+              if (avail && avail.length > 0) {
+                var supported = false;
+                for (var i = 0; i < avail.length; i++) {
+                  if (Math.abs(avail[i] - r) < 0.005) { supported = true; break; }
+                }
+                if (!supported) return;
+              }
               player.setPlaybackRate(r);
             }
           } catch (_) {}
@@ -803,6 +1027,7 @@ internal fun buildYouTubeEmbedHtml(
           if (!hostActive) return;
           if (playerReady && player && player.getPlayerState) {
             try {
+              reportActiveQuality();
               safeEmitState(player.getPlayerState());
             } catch (_) {}
           }
@@ -817,29 +1042,39 @@ internal fun buildYouTubeEmbedHtml(
           } catch (_) {}
         }
 
-        function applyQualityHint(q) {
+        function applyQualityHint(q, flushBuffer) {
           try {
             var target = (typeof q === 'string' && q.length > 0) ? q : preferredQuality;
-            if (!target || !player) return;
-            if (player.setPlaybackQuality) {
-              player.setPlaybackQuality(target);
-            }
+            if (!target) return;
+            cinesyncApplyAbrCap(target);
+            if (!player) return;
             if (player.setPlaybackQualityRange) {
               player.setPlaybackQualityRange(target, target);
             }
+            if (player.setPlaybackQuality) {
+              player.setPlaybackQuality(target);
+            }
+            if (flushBuffer && player.getCurrentTime && player.seekTo) {
+              lastRemoteSeekAtMs = Date.now();
+              var cur = player.getCurrentTime() || 0;
+              lastRemoteSeekTargetSec = cur;
+              player.seekTo(cur, true);
+            }
+            setTimeout(reportActiveQuality, 450);
           } catch (_) {}
         }
 
         function csSetQuality(q) {
           preferredQuality = (typeof q === 'string' && q.length > 0) ? q : 'default';
+          cinesyncApplyAbrCap(preferredQuality);
           if (playerReady && player) {
-            applyQualityHint(preferredQuality);
+            applyQualityHint(preferredQuality, true);
           }
         }
 
         function csStopPoll() {
           if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-          if (seekVerifyTimer) { clearTimeout(seekVerifyTimer); seekVerifyTimer = null; }
+          clearScheduledTimers();
         }
       </script>
     </body>

@@ -1,5 +1,6 @@
 package com.example.sync
 
+import com.example.model.SyncEventType
 import kotlin.math.abs
 
 /**
@@ -32,14 +33,16 @@ enum class VideoBrightnessBoost(
  * Flagship sub-second (< 1.0s) host-authoritative synchronization engine (pure-JVM).
  *
  * Covers:
- * 1. 4-timestamp NTP clock sync: rtt = (t4 - t1) - (t3 - t2), offset = ((t2 - t1) + (t3 - t4)) / 2
- *    with outlier rejection (rtt > 1500ms) and median clockOffsetMs filter.
- * 2. Two-Phase Ready Barrier: SYNC_PREPARE -> SYNC_READY -> SYNC_GO (executeAtSyncedMs = now + 350ms)
- *    with a 3500ms safety failsafe timeout.
- * 3. Exact-frame pause snap (> 250ms triggers seek) & buffering hold barrier (6000ms failsafe).
- * 4. Sub-second continuous drift controller (<=350ms Hold, 350..1200ms micro-rate 1.05x/0.95x
- *    or soft-seek >850ms if rate unsupported, >1200ms immediate hard seek + lead compensation).
- * 5. Anti-echo guard (1400ms suppress window + strict epoch monotonic check).
+ * 1. Smart MQTT QoS split: QoS 1 for critical commands, QoS 0 for telemetry/NTP.
+ * 2. Strict monotonic ordering via (syncEpoch, actionSeq, originPeerId) & 1400ms echo guard.
+ * 3. 4-timestamp NTP clock sync with outlier rejection (rtt > 1500ms) & median offset filter.
+ * 4. Two-Phase Ready Barrier: SYNC_PREPARE -> SYNC_READY -> SYNC_GO (executeAtSyncedMs = now + 300ms)
+ *    with a 3000ms safety failsafe timeout and post-GO verification check at 1500ms.
+ * 5. Exact-frame pause snap (> 150ms triggers seek) & buffering hold barrier (6000ms failsafe).
+ * 6. Player-aware sub-second drift controller with 3-sample median drift filter:
+ *    - ExoPlayer & WEB_PAGE HTML5 <video>: <=250ms Hold, 250..900ms MicroRate (1.06f / 0.94f,
+ *      release <=150ms), >900ms HardSeek (+120ms lead).
+ *    - YouTube WebView (discrete rates only): <=700ms Hold, >700ms HardSeek (+220ms lead, 3000ms settle).
  */
 class FlagshipSyncEngine {
 
@@ -66,6 +69,11 @@ class FlagshipSyncEngine {
     val executeAtSyncedMs: Long,
   )
 
+  data class ActionStamp(
+    val syncEpoch: Long,
+    val actionSeq: Long,
+  )
+
   sealed class DriftAction {
     data object Hold : DriftAction()
     data class MicroRate(val rate: Float, val driftMs: Long) : DriftAction()
@@ -73,13 +81,19 @@ class FlagshipSyncEngine {
   }
 
   private val ntpSamples = ArrayList<NtpSample>(MAX_NTP_SAMPLES)
+  private val driftWindow = ArrayDeque<Long>(DRIFT_MEDIAN_WINDOW)
   private var localEpoch: Long = 0L
+  private var localActionSeq: Long = 0L
 
   @Volatile var clockOffsetMs: Long = 0L
     private set
   @Volatile var medianRttMs: Long = 0L
     private set
   @Volatile var lastAppliedEpoch: Long = 0L
+    private set
+  @Volatile var lastAppliedActionSeq: Long = 0L
+    private set
+  @Volatile var lastAppliedActionTag: String = ""
     private set
   @Volatile var suppressLocalBroadcastUntilMs: Long = 0L
     private set
@@ -95,10 +109,14 @@ class FlagshipSyncEngine {
   @Synchronized
   fun reset() {
     ntpSamples.clear()
+    driftWindow.clear()
     localEpoch = 0L
+    localActionSeq = 0L
     clockOffsetMs = 0L
     medianRttMs = 0L
     lastAppliedEpoch = 0L
+    lastAppliedActionSeq = 0L
+    lastAppliedActionTag = ""
     suppressLocalBroadcastUntilMs = 0L
     isMicroRateActive = false
     lastHardSeekAtMs = 0L
@@ -110,27 +128,110 @@ class FlagshipSyncEngine {
   fun nextEpoch(): Long {
     val next = maxOf(localEpoch, lastAppliedEpoch) + 1L
     localEpoch = next
+    localActionSeq = 0L
     lastAppliedEpoch = next
+    lastAppliedActionSeq = 0L
+    driftWindow.clear()
     return next
+  }
+
+  @Synchronized
+  fun nextActionSeq(epoch: Long = maxOf(localEpoch, lastAppliedEpoch)): Long {
+    if (epoch > localEpoch) {
+      localEpoch = epoch
+      localActionSeq = 0L
+    }
+    val next = maxOf(localActionSeq, if (epoch == lastAppliedEpoch) lastAppliedActionSeq else 0L) + 1L
+    localActionSeq = next
+    if (epoch == lastAppliedEpoch) {
+      lastAppliedActionSeq = next
+    } else if (epoch > lastAppliedEpoch) {
+      lastAppliedEpoch = epoch
+      lastAppliedActionSeq = next
+    }
+    return next
+  }
+
+  @Synchronized
+  fun nextActionStamp(bumpEpoch: Boolean): ActionStamp {
+    val epoch = if (bumpEpoch) nextEpoch() else maxOf(localEpoch, lastAppliedEpoch).coerceAtLeast(1L)
+    if (localEpoch < epoch) localEpoch = epoch
+    if (lastAppliedEpoch < epoch) {
+      lastAppliedEpoch = epoch
+      lastAppliedActionSeq = 0L
+    }
+    val seq = nextActionSeq(epoch)
+    return ActionStamp(syncEpoch = epoch, actionSeq = seq)
   }
 
   @Synchronized
   fun acceptEpoch(epoch: Long): Boolean {
     if (epoch <= 0L) return true
     if (epoch < lastAppliedEpoch) return false
-    lastAppliedEpoch = epoch
-    if (epoch > localEpoch) localEpoch = epoch
+    if (epoch > lastAppliedEpoch) {
+      lastAppliedEpoch = epoch
+      lastAppliedActionSeq = 0L
+      driftWindow.clear()
+    }
+    if (epoch > localEpoch) {
+      localEpoch = epoch
+      localActionSeq = 0L
+    }
     return true
   }
 
-  fun suppressLocalBroadcastFor(nowMs: Long, durationMs: Long = ANTI_ECHO_SUPPRESS_MS) {
+  /**
+   * Strict monotonic guard: drops stale packets where `epoch < lastAppliedEpoch`
+   * or `(epoch == lastAppliedEpoch && actionSeq > 0 && actionSeq <= lastAppliedActionSeq)`.
+   */
+  @Synchronized
+  fun acceptAction(epoch: Long, actionSeq: Long, originPeerId: String = ""): Boolean {
+    if (epoch <= 0L && actionSeq <= 0L) return true
+    if (epoch > 0L) {
+      if (epoch < lastAppliedEpoch) return false
+      if (epoch > lastAppliedEpoch) {
+        lastAppliedEpoch = epoch
+        lastAppliedActionSeq = actionSeq.coerceAtLeast(0L)
+        if (epoch > localEpoch) {
+          localEpoch = epoch
+          localActionSeq = lastAppliedActionSeq
+        }
+        lastAppliedActionTag = if (originPeerId.isNotBlank()) "$originPeerId:$epoch:$actionSeq" else "$epoch:$actionSeq"
+        driftWindow.clear()
+        return true
+      }
+    }
+    // Same epoch: enforce strictly increasing actionSeq when provided
+    if (actionSeq > 0L && actionSeq <= lastAppliedActionSeq) return false
+    if (actionSeq > lastAppliedActionSeq) {
+      lastAppliedActionSeq = actionSeq
+      if (localEpoch == lastAppliedEpoch && actionSeq > localActionSeq) {
+        localActionSeq = actionSeq
+      }
+    }
+    lastAppliedActionTag = if (originPeerId.isNotBlank()) "$originPeerId:$epoch:$actionSeq" else "$epoch:$actionSeq"
+    return true
+  }
+
+  fun suppressLocalBroadcastFor(
+    nowMs: Long,
+    durationMs: Long = ANTI_ECHO_SUPPRESS_MS,
+    actionTag: String = "",
+  ) {
     val until = nowMs + durationMs.coerceAtLeast(0L)
     if (until > suppressLocalBroadcastUntilMs) {
       suppressLocalBroadcastUntilMs = until
     }
+    if (actionTag.isNotBlank()) {
+      lastAppliedActionTag = actionTag
+    }
   }
 
   fun isLocalBroadcastSuppressed(nowMs: Long): Boolean = nowMs < suppressLocalBroadcastUntilMs
+
+  fun clearLocalBroadcastSuppression() {
+    suppressLocalBroadcastUntilMs = 0L
+  }
 
   fun syncedNowMs(localNowMs: Long): Long = localNowMs + clockOffsetMs
 
@@ -166,6 +267,7 @@ class FlagshipSyncEngine {
       startedAtMs = nowMs,
     )
     isMicroRateActive = false
+    driftWindow.clear()
   }
 
   /**
@@ -197,6 +299,7 @@ class FlagshipSyncEngine {
     val state = prepareState ?: return null
     val epoch = state.epoch
     prepareState = null
+    driftWindow.clear()
     return GoCommand(
       epoch = epoch,
       exactPosMs = exactPosMs.coerceAtLeast(0L),
@@ -226,6 +329,7 @@ class FlagshipSyncEngine {
       startedAtMs = nowMs,
     )
     isMicroRateActive = false
+    driftWindow.clear()
   }
 
   @Synchronized
@@ -239,7 +343,22 @@ class FlagshipSyncEngine {
     return (nowMs - state.startedAtMs) >= BUFFER_HOLD_FAILSAFE_TIMEOUT_MS
   }
 
-  // ---- Sub-Second Continuous Drift Controller ----
+  // ---- Sub-Second Player-Aware Drift Controller + 3-Sample Median Filter ----
+
+  @Synchronized
+  fun filterDriftSample(rawDriftMs: Long): Long {
+    if (driftWindow.size >= DRIFT_MEDIAN_WINDOW) {
+      driftWindow.removeFirst()
+    }
+    driftWindow.addLast(rawDriftMs)
+    val sorted = driftWindow.sorted()
+    return sorted[sorted.size / 2]
+  }
+
+  @Synchronized
+  fun resetDriftFilter() {
+    driftWindow.clear()
+  }
 
   fun expectedPosMs(
     exactPosMs: Long,
@@ -261,21 +380,47 @@ class FlagshipSyncEngine {
     isBuffering: Boolean = false,
     supportsSmoothRate: Boolean = true,
     isYouTube: Boolean = false,
+    useMedianFilter: Boolean = true,
   ): DriftAction {
     if (!isPlaying || isBuffering) return DriftAction.Hold
     val safeTarget = expectedPosMs.coerceAtLeast(0L)
-    val drift = safeTarget - localPosMs.coerceAtLeast(0L)
+    val rawDrift = safeTarget - localPosMs.coerceAtLeast(0L)
+    val drift = if (useMedianFilter) filterDriftSample(rawDrift) else rawDrift
     val absDrift = abs(drift)
+
+    // YouTube WebView (discrete rates only: no fractional 1.06x/0.94x forcing)
+    if (isYouTube || !supportsSmoothRate) {
+      val settleMs = if (isYouTube) YOUTUBE_POST_SEEK_SETTLE_MS else HARD_SEEK_COOLDOWN_MS
+      val cooldownOk = lastHardSeekAtMs <= 0L || (nowMs - lastHardSeekAtMs) >= settleMs
+      if (absDrift > YOUTUBE_DEADZONE_MS) {
+        return if (cooldownOk) {
+          lastHardSeekAtMs = nowMs
+          isMicroRateActive = false
+          resetDriftFilter()
+          val lead = if (isYouTube) YT_SEEK_LEAD_COMP_MS else EXO_SEEK_LEAD_COMP_MS
+          DriftAction.HardSeek(
+            targetPosMs = (safeTarget + lead).coerceAtLeast(0L),
+            driftMs = drift,
+            exact = false,
+          )
+        } else {
+          DriftAction.Hold
+        }
+      }
+      return DriftAction.Hold
+    }
+
+    // ExoPlayer & WEB_PAGE HTML5 <video> (continuous playbackRate supported)
     val cooldownOk = lastHardSeekAtMs <= 0L || (nowMs - lastHardSeekAtMs) >= HARD_SEEK_COOLDOWN_MS
 
-    // > 1200ms: HARD IMMEDIATE SEEK with player-specific lead compensation
-    if (absDrift > HARD_SEEK_THRESHOLD_MS) {
+    // > 900ms: immediate hard seek to expectedPosMs + 120ms lead
+    if (absDrift > EXO_HARD_SEEK_THRESHOLD_MS) {
       return if (cooldownOk) {
-        val lead = if (isYouTube) YT_SEEK_LEAD_COMP_MS else EXO_SEEK_LEAD_COMP_MS
         lastHardSeekAtMs = nowMs
         isMicroRateActive = false
+        resetDriftFilter()
         DriftAction.HardSeek(
-          targetPosMs = (safeTarget + lead).coerceAtLeast(0L),
+          targetPosMs = (safeTarget + EXO_SEEK_LEAD_COMP_MS).coerceAtLeast(0L),
           driftMs = drift,
           exact = false,
         )
@@ -284,40 +429,29 @@ class FlagshipSyncEngine {
       }
     }
 
-    // Release active micro-rate back to 1.0f once drift shrinks within 200ms
-    if (isMicroRateActive && absDrift <= MICRO_RATE_RELEASE_MS) {
+    // Release active micro-rate back to 1.0f once drift shrinks within 150ms
+    if (isMicroRateActive && absDrift <= EXO_MICRO_RATE_RELEASE_MS) {
       isMicroRateActive = false
       return DriftAction.MicroRate(rate = NORMAL_RATE, driftMs = drift)
     }
 
-    // 350ms < |drift| <= 1200ms: micro playback rate (1.05x / 0.95x) or soft-seek > 850ms if unsupported
-    if (absDrift > LOCKED_DEADZONE_MS || isMicroRateActive) {
-      return if (supportsSmoothRate) {
-        isMicroRateActive = true
-        DriftAction.MicroRate(
-          rate = if (drift > 0L) MICRO_CATCH_UP_RATE else MICRO_SLOW_DOWN_RATE,
-          driftMs = drift,
-        )
-      } else if (absDrift > UNSUPPORTED_RATE_SOFT_SEEK_MS && cooldownOk) {
-        lastHardSeekAtMs = nowMs
-        isMicroRateActive = false
-        DriftAction.HardSeek(
-          targetPosMs = (safeTarget + if (isYouTube) YT_SEEK_LEAD_COMP_MS else EXO_SEEK_LEAD_COMP_MS).coerceAtLeast(0L),
-          driftMs = drift,
-          exact = false,
-        )
-      } else {
-        DriftAction.Hold
-      }
+    // 250ms..900ms: smooth glide (1.06f behind / 0.94f ahead)
+    if (absDrift > EXO_DEADZONE_MS || isMicroRateActive) {
+      isMicroRateActive = true
+      return DriftAction.MicroRate(
+        rate = if (drift > 0L) MICRO_CATCH_UP_RATE else MICRO_SLOW_DOWN_RATE,
+        driftMs = drift,
+      )
     }
 
-    // <= 350ms: Locked (1.0f, zero stutter)
+    // <= 250ms: locked at 1.0f
     return DriftAction.Hold
   }
 
   fun markHardSeek(nowMs: Long) {
     lastHardSeekAtMs = nowMs
     isMicroRateActive = false
+    resetDriftFilter()
   }
 
   companion object {
@@ -327,21 +461,65 @@ class FlagshipSyncEngine {
     const val NTP_REFRESH_INTERVAL_MS = 25_000L
     const val MAX_NTP_RTT_MS = 1_500L
     const val MAX_NTP_SAMPLES = 7
-    const val PREPARE_FAILSAFE_TIMEOUT_MS = 3_500L
-    const val GO_SCHEDULE_LEAD_MS = 350L
-    const val PAUSE_SNAP_THRESHOLD_MS = 250L
+    const val DRIFT_MEDIAN_WINDOW = 3
+    const val PREPARE_FAILSAFE_TIMEOUT_MS = 3_000L
+    const val GO_SCHEDULE_LEAD_MS = 300L
+    const val POST_GO_VERIFY_DELAY_MS = 1_500L
+    const val PAUSE_SNAP_THRESHOLD_MS = 150L
     const val BUFFER_DEBOUNCE_MS = 400L
     const val BUFFER_HOLD_FAILSAFE_TIMEOUT_MS = 6_000L
-    const val LOCKED_DEADZONE_MS = 350L
-    const val MICRO_RATE_RELEASE_MS = 200L
-    const val UNSUPPORTED_RATE_SOFT_SEEK_MS = 850L
-    const val HARD_SEEK_THRESHOLD_MS = 1_200L
+
+    // ExoPlayer & WEB_PAGE HTML5 <video> thresholds
+    const val EXO_DEADZONE_MS = 250L
+    const val EXO_MICRO_RATE_RELEASE_MS = 150L
+    const val EXO_HARD_SEEK_THRESHOLD_MS = 900L
+    const val EXO_SEEK_LEAD_COMP_MS = 120L
+
+    // YouTube WebView thresholds (discrete playback rates only)
+    const val YOUTUBE_DEADZONE_MS = 700L
+    const val YOUTUBE_POST_SEEK_SETTLE_MS = 3_000L
+    const val YT_SEEK_LEAD_COMP_MS = 220L
+
     const val HARD_SEEK_COOLDOWN_MS = 1_200L
     const val ANTI_ECHO_SUPPRESS_MS = 1_400L
-    const val YT_SEEK_LEAD_COMP_MS = 250L
-    const val EXO_SEEK_LEAD_COMP_MS = 100L
-    const val MICRO_CATCH_UP_RATE = 1.05f
-    const val MICRO_SLOW_DOWN_RATE = 0.95f
+    const val MICRO_CATCH_UP_RATE = 1.06f
+    const val MICRO_SLOW_DOWN_RATE = 0.94f
     const val NORMAL_RATE = 1.0f
+
+    /** Smart MQTT QoS split: QoS 1 for critical commands, QoS 0 for telemetry. */
+    fun mqttQosFor(type: SyncEventType): Int = when (type) {
+      SyncEventType.SYNC_PAUSE,
+      SyncEventType.SYNC_PREPARE,
+      SyncEventType.SYNC_READY,
+      SyncEventType.SYNC_GO,
+      SyncEventType.SYNC_STATE_REQUEST,
+      SyncEventType.SYNC_STATE_SNAPSHOT,
+      SyncEventType.SYNC_BUFFER_HOLD,
+      -> 1
+      else -> 0
+    }
+
+    /** Compute clamped absolute seek target so relative deltas are never sent over the wire. */
+    fun computeAbsoluteSeekTarget(currentPosMs: Long, deltaMs: Long, durationMs: Long): Long {
+      val raw = (currentPosMs.coerceAtLeast(0L) + deltaMs).coerceAtLeast(0L)
+      return if (durationMs > 0L) raw.coerceAtMost(durationMs) else raw
+    }
+
+    /** Format movie timestamp as MM:SS (or H:MM:SS when >= 1 hour). */
+    fun formatMovieTimestamp(posMs: Long): String {
+      val totalSec = (posMs.coerceAtLeast(0L) / 1000L)
+      val h = totalSec / 3600L
+      val m = (totalSec % 3600L) / 60L
+      val s = totalSec % 60L
+      return if (h > 0L) {
+        "%d:%02d:%02d".format(h, m, s)
+      } else {
+        "%02d:%02d".format(m, s)
+      }
+    }
+
+    /** Cap reconnect backoff sequence at 10s (1 -> 2 -> 4 -> 8 -> 10). */
+    fun reconnectBackoffSeconds(retryAttempt: Int): Long =
+      (1L shl retryAttempt.coerceAtLeast(0).coerceAtMost(4)).coerceAtMost(10L)
   }
 }

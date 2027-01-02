@@ -212,7 +212,7 @@ class SameSceneSyncEngineUnitTest {
     assertTrue(html.contains("Math.round(Math.max(0, cur) * 1000)"))
     assertTrue(html.contains("onPlayerStateMs"))
     assertTrue(html.contains("player.seekTo(target, true)"))
-    assertTrue(html.contains("REMOTE_SEEK_IGNORE_MS = 1200"))
+    assertTrue(html.contains("REMOTE_SEEK_IGNORE_MS = 1400"))
     assertTrue(html.contains("function csSetActive(active)"))
     assertTrue(html.contains("function csSetRate(rate)"))
     // Error-152 fix untouched

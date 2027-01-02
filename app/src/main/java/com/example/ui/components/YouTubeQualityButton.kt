@@ -47,6 +47,7 @@ import com.example.ui.theme.SyncCyan
 fun YouTubeQualityPillButton(
   selectedQuality: YouTubePlaybackQuality,
   onSelectQuality: (YouTubePlaybackQuality) -> Unit,
+  activeQualityRaw: String = "",
   onMenuExpandedChange: (Boolean) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
@@ -56,6 +57,10 @@ fun YouTubeQualityPillButton(
     onDispose {
       onMenuExpandedChange(false)
     }
+  }
+
+  val badgeText = remember(selectedQuality, activeQualityRaw) {
+    YouTubePlaybackQuality.formatQualityBadge(selectedQuality, activeQualityRaw)
   }
 
   Box(modifier = modifier) {
@@ -92,7 +97,7 @@ fun YouTubeQualityPillButton(
           modifier = Modifier.size(12.dp),
         )
         Text(
-          text = selectedQuality.pillLabel,
+          text = badgeText,
           fontSize = 10.5.sp,
           fontWeight = FontWeight.SemiBold,
           color = if (selectedQuality == YouTubePlaybackQuality.AUTO) Color.White else SyncCyan,

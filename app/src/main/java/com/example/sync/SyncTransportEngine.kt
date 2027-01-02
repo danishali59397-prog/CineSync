@@ -52,7 +52,7 @@ class SyncEventDeduplicator(private val maxEntries: Int = 128) {
   private val lock = Any()
 
   fun eventKey(event: SyncEvent): String =
-    "${event.senderId}|${event.type.name}|${event.seq}|${event.messageId}|${event.sentAtMs}|${event.positionMs}|${event.isPlaying}"
+    "${event.senderId}|${event.type.name}|${event.syncEpoch}|${event.actionSeq}|${event.seq}|${event.messageId}|${event.sentAtMs}|${event.positionMs}|${event.isPlaying}"
 
   /** Returns true if this event is NEW and should be processed; false if duplicate. */
   fun markAndCheckNew(event: SyncEvent): Boolean {
@@ -134,7 +134,7 @@ class SyncTransportEngine {
   private val running = AtomicBoolean(false)
   private val packetIdCounter = AtomicInteger(1)
   private val deduplicator = SyncEventDeduplicator(maxEntries = 128)
-  private val pendingOutgoing = ArrayDeque<String>(MAX_PENDING_EVENTS)
+  private val pendingOutgoing = ArrayDeque<Pair<String, Int>>(MAX_PENDING_EVENTS)
   private val pendingLock = Any()
 
   private var roomCode: String = ""
@@ -211,6 +211,7 @@ class SyncTransportEngine {
           recordEventLabel("tx ${event.type.name}")
           return@launch
         }
+        val qos = FlagshipSyncEngine.mqttQosFor(event.type)
         val payload = encrypted.toByteArray(StandardCharsets.UTF_8)
         var sentCount = 0
         for (slot in relaySlots) {
@@ -219,8 +220,9 @@ class SyncTransportEngine {
             val frame = MqttPacketCodec.encodePublish(
               topic = topic,
               payload = payload,
-              qos = 0,
+              qos = qos,
               packetId = nextPacketId(),
+              retain = false,
             )
             if (ws.send(frame.toByteString())) {
               sentCount++
@@ -230,10 +232,10 @@ class SyncTransportEngine {
         if (sentCount > 0) {
           recordEventLabel("tx ${event.type.name}")
         } else {
-          // Buffer briefly so early JOIN_HELLO isn't lost while SubAck is in flight
+          // Buffer briefly so early JOIN_HELLO or QoS 1 commands aren't lost while SubAck is in flight
           synchronized(pendingLock) {
             while (pendingOutgoing.size >= MAX_PENDING_EVENTS) pendingOutgoing.removeFirst()
-            pendingOutgoing.addLast(encrypted)
+            pendingOutgoing.addLast(encrypted to qos)
           }
           recordEventLabel("queued ${event.type.name}")
         }
@@ -456,12 +458,13 @@ class SyncTransportEngine {
       if (pendingOutgoing.isEmpty()) return
       ArrayList(pendingOutgoing).also { pendingOutgoing.clear() }
     }
-    for (encrypted in queued) {
+    for ((encrypted, qos) in queued) {
       val frame = MqttPacketCodec.encodePublish(
         topic = topic,
         payload = encrypted.toByteArray(StandardCharsets.UTF_8),
-        qos = 0,
+        qos = qos,
         packetId = nextPacketId(),
+        retain = false,
       )
       ws.send(frame.toByteString())
     }
@@ -492,7 +495,7 @@ class SyncTransportEngine {
     if (!running.get()) return
     slot.reconnectJob?.cancel()
     slot.reconnectJob = scope.launch {
-      val backoffSec = (1L shl slot.retryAttempt.coerceAtMost(4)).coerceAtMost(15L)
+      val backoffSec = FlagshipSyncEngine.reconnectBackoffSeconds(slot.retryAttempt)
       slot.retryAttempt++
       delay(backoffSec * 1000L)
       if (running.get()) connectRelay(slot, initial = false)

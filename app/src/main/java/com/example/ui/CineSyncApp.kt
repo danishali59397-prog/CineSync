@@ -912,6 +912,8 @@ private fun PlayerRoomRoute(
   val activeCinemaFx by viewModel.activeCinemaFx.collectAsStateWithLifecycle()
   val fxCooldownUntilMs by viewModel.fxCooldownUntilMs.collectAsStateWithLifecycle()
   val syncStatusBadge by viewModel.syncStatusBadge.collectAsStateWithLifecycle()
+  val activeYtQualityRaw by viewModel.activeYtQualityRaw.collectAsStateWithLifecycle()
+  val sessionWebTabUrl by viewModel.sessionWebTabUrl.collectAsStateWithLifecycle()
 
   PlayerRoomScreen(
     session = session,
@@ -1112,6 +1114,14 @@ private fun PlayerRoomRoute(
     onClearCinemaFx = viewModel::clearActiveCinemaFx,
     syncStatusBadge = syncStatusBadge,
     onWebPageVideoSyncEvent = viewModel::onWebPageVideoSyncEvent,
+    activeYtQualityRaw = activeYtQualityRaw,
+    onYtQualityChanged = viewModel::onYouTubeActiveQualityChanged,
+    onSelectExoQualityCap = viewModel::applyExoQualityCap,
+    onSendTimestamp = viewModel::sendLiveTimestampMessage,
+    sessionWebTabUrl = sessionWebTabUrl,
+    sessionWebTabState = viewModel.getSessionWebTabState(),
+    onUpdateWebTabUrl = viewModel::updateSessionWebTabUrl,
+    onSaveWebTabState = viewModel::saveSessionWebTabState,
   )
 }
 

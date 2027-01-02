@@ -118,6 +118,8 @@ enum class SyncEventType {
   SYNC_GO,
   SYNC_PAUSE,
   SYNC_BUFFER_HOLD,
+  SYNC_STATE_REQUEST,
+  SYNC_STATE_SNAPSHOT,
 }
 
 @Immutable
@@ -156,6 +158,8 @@ data class SyncEvent(
   val t2Ms: Long = 0L,
   val t3Ms: Long = 0L,
   val t4Ms: Long = 0L,
+  val actionSeq: Long = 0L,
+  val originPeerId: String = "",
 )
 
 enum class MessageStatus {

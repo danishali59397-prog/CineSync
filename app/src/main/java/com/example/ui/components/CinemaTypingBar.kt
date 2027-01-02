@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -112,6 +114,7 @@ fun CinemaTypingBar(
   onGetCurrentPositionMs: (() -> Long)? = null,
   onOpenDoodlePad: (() -> Unit)? = null,
   onQuickProChipTap: ((ProQuickChip) -> Unit)? = null,
+  onSendTimestamp: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val keyboardController = LocalSoftwareKeyboardController.current
@@ -124,6 +127,7 @@ fun CinemaTypingBar(
   var isFocused by remember { mutableStateOf(false) }
   var lastReportedTyping by remember { mutableStateOf(false) }
   var showSendEffectMenu by remember { mutableStateOf(false) }
+  var lastTimestampSentAtMs by remember { mutableLongStateOf(0L) }
 
   val textColor = if (isFullscreenFloating) Color.White else MaterialTheme.colorScheme.onSurface
   val hintColor = if (isFullscreenFloating) {
@@ -298,11 +302,11 @@ fun CinemaTypingBar(
           .heightIn(min = 50.dp)
           .padding(start = 6.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
       ) {
-        // 1. Left: Compact 36.dp Emoji button
+        // 1. Left: Compact 34.dp Emoji button + 34.dp one-tap live movie timestamp button
         Box(
           contentAlignment = Alignment.Center,
           modifier = Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .clickable { onToggleExtrasTray?.invoke() }
             .testTag("extras_tray_toggle_button"),
@@ -311,8 +315,38 @@ fun CinemaTypingBar(
             imageVector = Icons.Rounded.EmojiEmotions,
             contentDescription = "Toggle emojis and reactions",
             tint = if (extrasTrayOpen) SyncCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(21.dp),
           )
+        }
+
+        if (onSendTimestamp != null || onGetCurrentPositionMs != null) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(34.dp)
+              .clip(CircleShape)
+              .clickable {
+                val now = System.currentTimeMillis()
+                if (now - lastTimestampSentAtMs >= 2_000L) {
+                  lastTimestampSentAtMs = now
+                  if (onSendTimestamp != null) {
+                    onSendTimestamp()
+                  } else {
+                    val posMs = onGetCurrentPositionMs?.invoke() ?: 0L
+                    val stamp = com.example.sync.FlagshipSyncEngine.formatMovieTimestamp(posMs)
+                    onSend("⏱️ Movie Time: $stamp", false)
+                  }
+                }
+              }
+              .testTag("send_movie_timestamp_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Schedule,
+              contentDescription = "Send current movie timestamp",
+              tint = SyncCyan.copy(alpha = 0.88f),
+              modifier = Modifier.size(20.dp),
+            )
+          }
         }
 
         Spacer(Modifier.width(4.dp))

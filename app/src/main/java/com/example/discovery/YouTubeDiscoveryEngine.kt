@@ -291,6 +291,35 @@ object WebMovieAdBlocker {
     return DIRECT_STREAM_EXTENSIONS.any { path.endsWith(it) }
   }
 
+  private val BLOCKED_SCHEMES = listOf(
+    "intent:",
+    "market:",
+    "tel:",
+    "sms:",
+    "mailto:",
+    "file:",
+    "content:",
+    "javascript:",
+    "vbscript:",
+  )
+
+  fun isBlockedNavigationScheme(url: String): Boolean {
+    val clean = url.trim().lowercase(Locale.US)
+    if (clean.isEmpty()) return true
+    if (BLOCKED_SCHEMES.any { clean.startsWith(it) }) return true
+    return !clean.startsWith("http://") && !clean.startsWith("https://")
+  }
+
+  /**
+   * Returns true if top-level navigation should be blocked (non-http(s) redirects,
+   * known popunder/ad-redirect hosts, or blocked ad paths). Safe media streams pass through.
+   */
+  fun shouldBlockNavigation(url: String): Boolean {
+    val trimmed = url.trim()
+    if (isBlockedNavigationScheme(trimmed)) return true
+    return shouldBlockRequest(trimmed)
+  }
+
   fun shouldBlockRequest(url: String): Boolean {
     val trimmed = url.trim()
     if (trimmed.isEmpty()) return false

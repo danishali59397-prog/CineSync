@@ -45,4 +45,33 @@ class YouTubeQualityUnitTest {
     val html = buildYouTubeEmbedHtml("dQw4w9WgXcQ", "invalid'; evil(); //")
     assertTrue(html.contains("var preferredQuality = 'default';"))
   }
+
+  @Test
+  fun abrViewportBox_andExoMaxVideoSize_mapCorrectly() {
+    assertEquals(320 to 180, YouTubePlaybackQuality.abrViewportBox(YouTubePlaybackQuality.P360))
+    assertEquals(480 to 270, YouTubePlaybackQuality.abrViewportBox(YouTubePlaybackQuality.P480))
+    assertEquals(null, YouTubePlaybackQuality.abrViewportBox(YouTubePlaybackQuality.P720))
+    assertEquals(null, YouTubePlaybackQuality.abrViewportBox(YouTubePlaybackQuality.P1080))
+    assertEquals(null, YouTubePlaybackQuality.abrViewportBox(YouTubePlaybackQuality.AUTO))
+
+    assertEquals(null, YouTubePlaybackQuality.exoMaxVideoSize(YouTubePlaybackQuality.AUTO))
+    assertEquals(640 to 360, YouTubePlaybackQuality.exoMaxVideoSize(YouTubePlaybackQuality.P360))
+    assertEquals(854 to 480, YouTubePlaybackQuality.exoMaxVideoSize(YouTubePlaybackQuality.P480))
+    assertEquals(1280 to 720, YouTubePlaybackQuality.exoMaxVideoSize(YouTubePlaybackQuality.P720))
+    assertEquals(1920 to 1080, YouTubePlaybackQuality.exoMaxVideoSize(YouTubePlaybackQuality.P1080))
+  }
+
+  @Test
+  fun qualityKeyToLabel_andBadgeFormatting_workCorrectly() {
+    assertEquals("240p", YouTubePlaybackQuality.qualityKeyToLabel("small"))
+    assertEquals("360p", YouTubePlaybackQuality.qualityKeyToLabel("medium"))
+    assertEquals("480p", YouTubePlaybackQuality.qualityKeyToLabel("large"))
+    assertEquals("720p", YouTubePlaybackQuality.qualityKeyToLabel("hd720"))
+    assertEquals("1080p", YouTubePlaybackQuality.qualityKeyToLabel("hd1080"))
+
+    assertEquals("Auto • 720p", YouTubePlaybackQuality.formatQualityBadge(YouTubePlaybackQuality.AUTO, "hd720"))
+    assertEquals("Auto", YouTubePlaybackQuality.formatQualityBadge(YouTubePlaybackQuality.AUTO, ""))
+    assertEquals("360p", YouTubePlaybackQuality.formatQualityBadge(YouTubePlaybackQuality.P360, "medium"))
+    assertEquals("360p • 480p", YouTubePlaybackQuality.formatQualityBadge(YouTubePlaybackQuality.P360, "large"))
+  }
 }

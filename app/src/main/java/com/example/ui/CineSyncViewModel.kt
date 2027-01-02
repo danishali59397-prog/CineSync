@@ -482,6 +482,62 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private var bufferHoldFailsafeJob: Job? = null
   private var localBufferDebounceJob: Job? = null
   private var goPlayJob: Job? = null
+  private var postGoVerifyJob: Job? = null
+  private var lastTimestampMsgAtMs: Long = 0L
+
+  // Live active YouTube quality reported back by IFrame API (local per-device only)
+  private val _activeYtQualityRaw = MutableStateFlow("")
+  val activeYtQualityRaw: StateFlow<String> = _activeYtQualityRaw.asStateFlow()
+
+  // Strictly RAM-only in-session Web tab memory (NEVER written to disk; wiped on room exit / onCleared)
+  private val _sessionWebTabUrl = MutableStateFlow("https://www.google.com")
+  val sessionWebTabUrl: StateFlow<String> = _sessionWebTabUrl.asStateFlow()
+  @Volatile private var sessionWebTabState: android.os.Bundle? = null
+
+  fun updateSessionWebTabUrl(url: String) {
+    val clean = url.trim()
+    if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+      _sessionWebTabUrl.value = clean
+    }
+  }
+
+  fun getSessionWebTabState(): android.os.Bundle? = sessionWebTabState
+
+  fun saveSessionWebTabState(bundle: android.os.Bundle) {
+    sessionWebTabState = bundle
+  }
+
+  private fun clearSessionWebTab() {
+    _sessionWebTabUrl.value = "https://www.google.com"
+    sessionWebTabState = null
+  }
+
+  fun onYouTubeActiveQualityChanged(rawQuality: String) {
+    _activeYtQualityRaw.value = rawQuality.trim().lowercase()
+  }
+
+  fun applyExoQualityCap(quality: com.example.player.YouTubePlaybackQuality) {
+    val player = exoPlayer ?: return
+    val cap = com.example.player.YouTubePlaybackQuality.exoMaxVideoSize(quality)
+    runCatching {
+      val builder = player.trackSelectionParameters.buildUpon()
+      if (cap == null) {
+        builder.clearVideoSizeConstraints()
+      } else {
+        builder.setMaxVideoSize(cap.first, cap.second)
+      }
+      player.trackSelectionParameters = builder.build()
+    }
+  }
+
+  fun sendLiveTimestampMessage() {
+    val now = System.currentTimeMillis()
+    if (now - lastTimestampMsgAtMs < 2_000L) return
+    lastTimestampMsgAtMs = now
+    val posMs = currentPlaybackPositionMs()
+    val stamp = FlagshipSyncEngine.formatMovieTimestamp(posMs)
+    sendChatMessage("⏱️ Movie Time: $stamp", isSpoiler = false)
+  }
 
   private var syncLoopJob: Job? = null
   private var presenceBeatJob: Job? = null
@@ -504,6 +560,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
 
   init {
     viewModelScope.launch {
+      prefs.purgeLegacyHistory()
+    }
+    viewModelScope.launch {
       _subtitleStyle.value = prefs.subtitleStyle.first()
     }
     viewModelScope.launch {
@@ -519,6 +578,15 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           emitEvent(SyncEventType.JOIN_HELLO, note = needState)
           if (s.isHost && prev == ConnectionState.CONNECTING) {
             emitRoomSyncState()
+          } else if (!s.isHost) {
+            // Instant catch-up on reconnect via QoS 1 SYNC_STATE_REQUEST
+            emitEvent(
+              type = SyncEventType.SYNC_STATE_REQUEST,
+              sentAtMs = flagshipSync.syncedNowMs(System.currentTimeMillis()),
+              messageId = newEventId(),
+              seq = presenceTracker.nextSeq(),
+              syncEpoch = flagshipSync.lastAppliedEpoch,
+            )
           }
           emitMediaMeta()
           runClockCalibrationBurst()
@@ -1848,17 +1916,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         val broker = customBrokerUrl.first()
         transport.start(session, key, selfSenderId, broker)
         PlaybackSyncService.start(getApplication(), session.roomCode)
-        prefs.addRecentRoom(
-          RecentRoom(
-            roomCode = session.roomCode,
-            roomPin = "",
-            title = session.mediaTitle,
-            watchMode = session.watchMode,
-            isHost = session.isHost,
-            transportMode = session.transportMode,
-            lanHostIp = session.lanHostIp,
-          ),
-        )
         addSystemMessage("Room ${session.roomCode} encrypted with AES-256-GCM")
         startSyncHeartbeatLoop()
         startPresenceBeatLoop()
@@ -1918,7 +1975,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     networkSwitchMonitor = null
     httpMovieServer.stop()
     webrtcHandle.release()
+    ytHandle.wipeSessionData()
     ytHandle.resetLoadedState()
+    webPageHandle.wipeSessionData()
+    clearSessionWebTab()
+    _activeYtQualityRaw.value = ""
     sameSceneSync.reset()
     flagshipSync.reset()
     _syncStatusBadge.value = ""
@@ -1942,6 +2003,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     localBufferDebounceJob = null
     goPlayJob?.cancel()
     goPlayJob = null
+    postGoVerifyJob?.cancel()
+    postGoVerifyJob = null
     soundboardSynth.release()
     restoreClarityRewindSettingsIfNeeded()
     exoPlayer?.volume = 1.0f
@@ -2027,7 +2090,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun seekDelta(deltaMs: Long) {
-    seekTo(currentPlaybackPositionMs() + deltaMs)
+    val target = FlagshipSyncEngine.computeAbsoluteSeekTarget(
+      currentPosMs = currentPlaybackPositionMs(),
+      deltaMs = deltaMs,
+      durationMs = currentDurationMs(),
+    )
+    seekTo(target)
   }
 
   fun forceResyncNow() {
@@ -2686,28 +2754,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     super.onCleared()
   }
 
-  private fun saveWatchHistorySnapshot() {
-    val s = _activeSession.value ?: return
-    val pos = currentPlaybackPositionMs()
-    val dur = currentDurationMs()
-    if (s.mediaTitle.isBlank() && s.mediaRef.isBlank()) return
-    val entry = WatchHistoryEntry(
-      key = "${s.roomCode}_${s.mediaTitle}",
-      roomCode = s.roomCode,
-      roomPin = s.roomPin,
-      title = s.mediaTitle,
-      mediaRef = s.mediaRef,
-      watchMode = s.watchMode,
-      transportMode = s.transportMode,
-      lanHostIp = s.lanHostIp,
-      isHost = s.isHost,
-      lastPositionMs = pos,
-      durationMs = dur,
-      sceneOffsetMs = syncController.userSceneOffsetMs,
-      updatedAtMs = System.currentTimeMillis(),
-    )
-    viewModelScope.launch { prefs.upsertWatchHistory(entry) }
-  }
+  /** Zero-history privacy mode: never save watch history or resume positions. */
+  private fun saveWatchHistorySnapshot() = Unit
 
   private fun prepareMediaPlayer(session: RoomSession, forceSlowNet: Boolean? = null) {
     releaseExoPlayer()
@@ -2975,7 +3023,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _isPlaying.value = false
     if (emitToPartner && !s.isSolo) {
       val now = System.currentTimeMillis()
-      val epoch = flagshipSync.nextEpoch()
+      val stamp = flagshipSync.nextActionStamp(bumpEpoch = true)
       smartSyncBrain.markUserAction(now)
       flagshipSync.suppressLocalBroadcastFor(now)
       presenceTracker.suppressLocalEventsFor(FlagshipSyncEngine.ANTI_ECHO_SUPPRESS_MS, now)
@@ -2986,7 +3034,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         isPlaying = false,
         messageId = newEventId(),
         seq = presenceTracker.nextSeq(),
-        syncEpoch = epoch,
+        syncEpoch = stamp.syncEpoch,
+        actionSeq = stamp.actionSeq,
+        originPeerId = selfSenderId,
       )
       emitSyncState(positionMs = posMs, isPlaying = false, seq = presenceTracker.nextSeq(), sentAtMs = flagshipSync.syncedNowMs(now))
     }
@@ -3114,6 +3164,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     applyPauseAndLockAt(safeTarget, forceSnap = true)
     _syncStatusBadge.value = "Syncing..."
 
+    val actionSeq = flagshipSync.nextActionSeq(epoch)
     emitEvent(
       type = SyncEventType.SYNC_PREPARE,
       sentAtMs = flagshipSync.syncedNowMs(now),
@@ -3123,9 +3174,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       messageId = newEventId(),
       seq = presenceTracker.nextSeq(),
       syncEpoch = epoch,
+      actionSeq = actionSeq,
+      originPeerId = selfSenderId,
     )
 
-    // If partner is offline/solo (only 1 peer known), still start cleanly after a brief settle.
+    // Failsafe timeout: 3000ms
     prepareFailsafeJob = viewModelScope.launch(Dispatchers.Default) {
       delay(FlagshipSyncEngine.PREPARE_FAILSAFE_TIMEOUT_MS)
       if (flagshipSync.prepareState?.epoch == epoch) {
@@ -3143,6 +3196,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     prepareFailsafeJob = null
     val now = System.currentTimeMillis()
     val go = flagshipSync.completePrepareAndBuildGo(exactPosMs, now) ?: return
+    val actionSeq = flagshipSync.nextActionSeq(go.epoch)
     flagshipSync.suppressLocalBroadcastFor(now)
     emitEvent(
       type = SyncEventType.SYNC_GO,
@@ -3153,46 +3207,68 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       messageId = newEventId(),
       seq = presenceTracker.nextSeq(),
       syncEpoch = go.epoch,
+      actionSeq = actionSeq,
+      originPeerId = selfSenderId,
     )
     scheduleGoPlay(go.exactPosMs, go.executeAtSyncedMs)
   }
 
   private fun scheduleGoPlay(exactPosMs: Long, executeAtSyncedMs: Long) {
     goPlayJob?.cancel()
+    postGoVerifyJob?.cancel()
     val s = _activeSession.value ?: return
     val now = System.currentTimeMillis()
     val safeTarget = exactPosMs.coerceAtLeast(0L)
-    if (flagshipSync.shouldSnapOnPause(currentPlaybackPositionMs(), safeTarget)) {
-      when {
-        s.watchMode == WatchMode.YOUTUBE -> {
-          ytHandle.seekTo(safeTarget, shouldPlay = false, durationMs = _ytDurationMs.value, isRemoteSeek = true)
-          _ytPositionMs.value = safeTarget
-        }
-        s.watchMode == WatchMode.WEB_PAGE -> {
-          webPageHandle.seekVideoTo(safeTarget)
-          webPagePositionMs = safeTarget
-        }
-        s.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC -> {
+    val delayMs = flagshipSync.computeGoDelayMs(executeAtSyncedMs, now)
+    flagshipSync.suppressLocalBroadcastFor(now)
+
+    // In-JS precision scheduled start for YouTube & WEB_PAGE (performance.now() + setTimeout)
+    if (s.watchMode == WatchMode.YOUTUBE) {
+      _ytPositionMs.value = safeTarget
+      ytHandle.playAt(safeTarget, delayMs)
+      _isPlaying.value = true
+      lastHostPosMs = safeTarget
+      lastHostSentAtMs = executeAtSyncedMs
+      lastHostPlaying = true
+      _syncStatusBadge.value = "Synced"
+    } else if (s.watchMode == WatchMode.WEB_PAGE) {
+      webPagePositionMs = safeTarget
+      webPageHandle.playVideoAt(safeTarget, delayMs)
+      _isPlaying.value = true
+      lastHostPosMs = safeTarget
+      lastHostSentAtMs = executeAtSyncedMs
+      lastHostPlaying = true
+      _syncStatusBadge.value = "Synced"
+    } else {
+      if (flagshipSync.shouldSnapOnPause(currentPlaybackPositionMs(), safeTarget)) {
+        if (s.hostStreamMode == HostStreamMode.REMOTE_P2P_WEBRTC) {
           webrtcHandle.seekTo(safeTarget)
           _ytPositionMs.value = safeTarget
-        }
-        else -> {
+        } else {
           applyExoSeekParameters(exact = true)
           exoPlayer?.seekTo(safeTarget)
         }
       }
+      goPlayJob = viewModelScope.launch(Dispatchers.Default) {
+        if (delayMs > 0L) delay(delayMs)
+        withContext(Dispatchers.Main) {
+          if (_activeSession.value == null) return@withContext
+          lastHostPosMs = safeTarget
+          lastHostSentAtMs = flagshipSync.syncedNowMs(System.currentTimeMillis())
+          lastHostPlaying = true
+          executePlayNow()
+          _syncStatusBadge.value = "Synced"
+        }
+      }
     }
-    val delayMs = flagshipSync.computeGoDelayMs(executeAtSyncedMs, now)
-    flagshipSync.suppressLocalBroadcastFor(now)
-    goPlayJob = viewModelScope.launch(Dispatchers.Default) {
-      if (delayMs > 0L) delay(delayMs)
+
+    // Automatic post-start drift verification check 1500ms after SYNC_GO
+    postGoVerifyJob = viewModelScope.launch(Dispatchers.Default) {
+      delay(delayMs + FlagshipSyncEngine.POST_GO_VERIFY_DELAY_MS)
       withContext(Dispatchers.Main) {
-        if (_activeSession.value == null) return@withContext
-        lastHostPosMs = safeTarget
-        lastHostSentAtMs = flagshipSync.syncedNowMs(System.currentTimeMillis())
-        lastHostPlaying = true
-        executePlayNow()
-        _syncStatusBadge.value = "Synced"
+        if (_activeSession.value != null && _isPlaying.value) {
+          evaluateAndApplySameSceneDrift(System.currentTimeMillis())
+        }
       }
     }
   }
@@ -3267,6 +3343,14 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         _isBuffering.value = false
         handleLocalBufferingChanged(isBuffering = false, posMs = webPagePositionMs)
       }
+      "time" -> {
+        if (posMs >= 0L) webPagePositionMs = posMs
+      }
+      "seeked" -> {
+        if (!suppressLocalBroadcast && !flagshipSync.isLocalBroadcastSuppressed(now) && canControlPlayback()) {
+          applyLocalSeek(posMs, emitToPartner = true)
+        }
+      }
       "play" -> {
         if (!suppressLocalBroadcast && !flagshipSync.isLocalBroadcastSuppressed(now)) {
           _isPlaying.value = true
@@ -3323,7 +3407,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     val drift = expected - pos
     val isYouTube = s.watchMode == WatchMode.YOUTUBE
     val supportsSmoothRate = !isYouTube
-    _isInSyncPulse.value = abs(drift) <= FlagshipSyncEngine.LOCKED_DEADZONE_MS
+    val lockedThreshold = if (isYouTube) FlagshipSyncEngine.YOUTUBE_DEADZONE_MS else FlagshipSyncEngine.EXO_DEADZONE_MS
+    _isInSyncPulse.value = abs(drift) <= lockedThreshold
     when (
       val action = flagshipSync.evaluateDrift(
         expectedPosMs = expected,
@@ -3340,12 +3425,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           applyPlaybackSpeed(FlagshipSyncEngine.NORMAL_RATE)
         }
         _syncMetrics.update { it.copy(lastDriftMs = drift) }
-        _syncStatusBadge.value = if (abs(drift) <= FlagshipSyncEngine.LOCKED_DEADZONE_MS) "Synced" else _syncStatusBadge.value
+        _syncStatusBadge.value = if (abs(drift) <= lockedThreshold) "Synced" else _syncStatusBadge.value
       }
       is FlagshipSyncEngine.DriftAction.MicroRate -> {
         applyPlaybackSpeed(action.rate)
         _syncMetrics.update { it.copy(lastDriftMs = action.driftMs) }
-        _syncStatusBadge.value = if (abs(action.driftMs) <= FlagshipSyncEngine.UNSUPPORTED_RATE_SOFT_SEEK_MS) "Synced" else "Syncing..."
+        _syncStatusBadge.value = if (abs(action.driftMs) <= FlagshipSyncEngine.EXO_HARD_SEEK_THRESHOLD_MS) "Synced" else "Syncing..."
       }
       is FlagshipSyncEngine.DriftAction.HardSeek -> {
         flagshipSync.suppressLocalBroadcastFor(nowMs)
@@ -4235,7 +4320,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         )
         if (event.isPlaying) {
           clearPartnerBufferingBarrier()
-          if (abs(target - currentPlaybackPositionMs()) > FlagshipSyncEngine.LOCKED_DEADZONE_MS) {
+          val lockThreshold = if (session.watchMode == WatchMode.YOUTUBE) {
+            FlagshipSyncEngine.YOUTUBE_DEADZONE_MS
+          } else {
+            FlagshipSyncEngine.EXO_DEADZONE_MS
+          }
+          if (abs(target - currentPlaybackPositionMs()) > lockThreshold) {
             applyLocalSeek(target, emitToPartner = false, exact = false)
           }
           if (!_isPlaying.value) {
@@ -4245,11 +4335,56 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
           applyPauseAndLockAt(target)
         }
       }
-      SyncEventType.SYNC_PREPARE -> {
+      SyncEventType.SYNC_STATE_REQUEST -> {
+        if (session.isHost) {
+          val curPos = currentPlaybackPositionMs()
+          val curNow = System.currentTimeMillis()
+          emitEvent(
+            type = SyncEventType.SYNC_STATE_SNAPSHOT,
+            sentAtMs = flagshipSync.syncedNowMs(curNow),
+            positionMs = curPos,
+            durationMs = currentDurationMs(),
+            isPlaying = _isPlaying.value,
+            watchMode = session.watchMode,
+            mediaRef = if (session.watchMode == WatchMode.LOCAL) "" else session.mediaRef,
+            mediaTitle = session.mediaTitle,
+            messageId = newEventId(),
+            seq = presenceTracker.nextSeq(),
+            syncEpoch = flagshipSync.lastAppliedEpoch,
+            originPeerId = selfSenderId,
+          )
+        }
+      }
+      SyncEventType.SYNC_STATE_SNAPSHOT -> {
+        if (session.isHost) return
         if (!flagshipSync.acceptEpoch(event.syncEpoch)) return
         flagshipSync.suppressLocalBroadcastFor(now)
         presenceTracker.suppressLocalEventsFor(FlagshipSyncEngine.ANTI_ECHO_SUPPRESS_MS, now)
+        lastHostPosMs = event.positionMs.coerceAtLeast(0L)
+        lastHostSentAtMs = event.sentAtMs
+        lastHostPlaying = event.isPlaying
+        val target = flagshipSync.expectedPosMs(
+          exactPosMs = event.positionMs,
+          sentAtSyncedMs = event.sentAtMs,
+          isPlaying = event.isPlaying,
+          localNowMs = now,
+          sceneOffsetMs = syncController.userSceneOffsetMs,
+        )
+        if (event.isPlaying) {
+          clearPartnerBufferingBarrier()
+          applyLocalSeek(target, emitToPartner = false, exact = false)
+          if (!_isPlaying.value) applyLocalPlay(emitToPartner = false, posMs = target)
+        } else {
+          applyPauseAndLockAt(target, forceSnap = true)
+        }
+        _syncStatusBadge.value = "Synced"
+      }
+      SyncEventType.SYNC_PREPARE -> {
+        if (!flagshipSync.acceptAction(event.syncEpoch, event.actionSeq, event.originPeerId)) return
+        flagshipSync.suppressLocalBroadcastFor(now)
+        presenceTracker.suppressLocalEventsFor(FlagshipSyncEngine.ANTI_ECHO_SUPPRESS_MS, now)
         goPlayJob?.cancel()
+        postGoVerifyJob?.cancel()
         scheduledPlayJob?.cancel()
         partnerBufferHoldActive = false
         bufferHoldFailsafeJob?.cancel()
@@ -4275,6 +4410,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
             messageId = newEventId(),
             seq = presenceTracker.nextSeq(),
             syncEpoch = event.syncEpoch,
+            originPeerId = selfSenderId,
           )
         }
       }
@@ -4290,7 +4426,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         }
       }
       SyncEventType.SYNC_GO -> {
-        if (!flagshipSync.acceptEpoch(event.syncEpoch)) return
+        if (!flagshipSync.acceptAction(event.syncEpoch, event.actionSeq, event.originPeerId)) return
         prepareFailsafeJob?.cancel()
         prepareFailsafeJob = null
         bufferHoldFailsafeJob?.cancel()
@@ -4303,10 +4439,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         scheduleGoPlay(event.positionMs, event.executeAtMs)
       }
       SyncEventType.SYNC_PAUSE -> {
-        if (!flagshipSync.acceptEpoch(event.syncEpoch)) return
+        if (!flagshipSync.acceptAction(event.syncEpoch, event.actionSeq, event.originPeerId)) return
         flagshipSync.suppressLocalBroadcastFor(now)
         presenceTracker.suppressLocalEventsFor(FlagshipSyncEngine.ANTI_ECHO_SUPPRESS_MS, now)
         goPlayJob?.cancel()
+        postGoVerifyJob?.cancel()
         scheduledPlayJob?.cancel()
         lastHostPosMs = event.positionMs.coerceAtLeast(0L)
         lastHostSentAtMs = event.sentAtMs
@@ -4316,7 +4453,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       SyncEventType.SYNC_BUFFER_HOLD -> {
         if (event.isBuffering) {
-          if (!flagshipSync.acceptEpoch(event.syncEpoch)) return
+          if (!flagshipSync.acceptAction(event.syncEpoch, event.actionSeq, event.originPeerId)) return
           flagshipSync.suppressLocalBroadcastFor(now)
           presenceTracker.suppressLocalEventsFor(FlagshipSyncEngine.ANTI_ECHO_SUPPRESS_MS, now)
           goPlayJob?.cancel()
@@ -4483,7 +4620,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     toastJob?.cancel()
     _latestToast.value = msg
     toastJob = viewModelScope.launch {
-      delay(4000L)
+      delay(3500L)
       _latestToast.value = null
     }
   }
@@ -4542,6 +4679,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     t2Ms: Long = 0L,
     t3Ms: Long = 0L,
     t4Ms: Long = 0L,
+    actionSeq: Long = 0L,
+    originPeerId: String = selfSenderId,
   ) {
     val s = _activeSession.value ?: return
     if (s.isSolo) return
@@ -4581,6 +4720,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         t2Ms = t2Ms,
         t3Ms = t3Ms,
         t4Ms = t4Ms,
+        actionSeq = actionSeq,
+        originPeerId = originPeerId,
       ),
     )
   }

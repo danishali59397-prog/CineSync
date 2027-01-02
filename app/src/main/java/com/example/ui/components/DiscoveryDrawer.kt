@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -252,6 +254,10 @@ fun DiscoveryDrawerOverlay(
   onRemoveQueueItem: (String) -> Unit,
   onSyncWebPage: (url: String, title: String) -> Unit,
   onPlayDirectStream: (url: String, title: String) -> Unit,
+  sessionWebTabUrl: String = DEFAULT_WEB_HOME_URL,
+  sessionWebTabState: Bundle? = null,
+  onUpdateWebTabUrl: (String) -> Unit = {},
+  onSaveWebTabState: (Bundle) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   BackHandler(enabled = visible) { onDismiss() }
@@ -267,6 +273,10 @@ fun DiscoveryDrawerOverlay(
       onRemoveQueueItem = onRemoveQueueItem,
       onSyncWebPage = onSyncWebPage,
       onPlayDirectStream = onPlayDirectStream,
+      sessionWebTabUrl = sessionWebTabUrl,
+      sessionWebTabState = sessionWebTabState,
+      onUpdateWebTabUrl = onUpdateWebTabUrl,
+      onSaveWebTabState = onSaveWebTabState,
       modifier = panelModifier,
     )
   }
@@ -324,6 +334,10 @@ private fun DiscoveryDrawerContent(
   onRemoveQueueItem: (String) -> Unit,
   onSyncWebPage: (url: String, title: String) -> Unit,
   onPlayDirectStream: (url: String, title: String) -> Unit,
+  sessionWebTabUrl: String,
+  sessionWebTabState: Bundle?,
+  onUpdateWebTabUrl: (String) -> Unit,
+  onSaveWebTabState: (Bundle) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val client = remember { YouTubeDiscoveryClient() }
@@ -903,6 +917,10 @@ private fun DiscoveryDrawerContent(
       }
       DiscoveryTab.WEB -> {
         WebMovieBrowserTab(
+          sessionUrl = sessionWebTabUrl,
+          sessionState = sessionWebTabState,
+          onUpdateSessionUrl = onUpdateWebTabUrl,
+          onSaveSessionState = onSaveWebTabState,
           onSyncWebPage = onSyncWebPage,
           onPlayDirectStream = onPlayDirectStream,
           modifier = Modifier.weight(1f),
@@ -1349,16 +1367,19 @@ private fun UpNextTabContent(
 
 @Composable
 private fun WebMovieBrowserTab(
+  sessionUrl: String,
+  sessionState: Bundle?,
+  onUpdateSessionUrl: (String) -> Unit,
+  onSaveSessionState: (Bundle) -> Unit,
   onSyncWebPage: (url: String, title: String) -> Unit,
   onPlayDirectStream: (url: String, title: String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val handle = remember { WebPageHandle() }
-  var currentUrl by rememberSaveable { mutableStateOf(DEFAULT_WEB_HOME_URL) }
-  var currentTitle by rememberSaveable { mutableStateOf(DEFAULT_WEB_HOME_TITLE) }
-  var urlDraft by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-    mutableStateOf(TextFieldValue(DEFAULT_WEB_HOME_URL))
-  }
+  val initialUrl = remember { sessionUrl.ifBlank { DEFAULT_WEB_HOME_URL } }
+  var currentUrl by remember { mutableStateOf(initialUrl) }
+  var currentTitle by remember { mutableStateOf(DEFAULT_WEB_HOME_TITLE) }
+  var urlDraft by remember { mutableStateOf(TextFieldValue(initialUrl)) }
   var detectedStreamUrl by remember { mutableStateOf("") }
 
   fun navigateTo(raw: String) {
@@ -1367,11 +1388,12 @@ private fun WebMovieBrowserTab(
     currentUrl = clean
     urlDraft = TextFieldValue(clean)
     detectedStreamUrl = ""
+    onUpdateSessionUrl(clean)
     handle.forceLoadUrl(clean)
   }
 
   Column(modifier = modifier.fillMaxWidth()) {
-    // Minimal single-row Google-style bar (strictly 40.dp height): Back, Forward, URL/Search, Reload, Sync Page
+    // Minimal single-row Google-style bar (strictly 40.dp height): Back, Forward, Home, URL/Search, Reload, Sync Page
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -1383,7 +1405,7 @@ private fun WebMovieBrowserTab(
       Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-          .size(32.dp)
+          .size(30.dp)
           .clip(CircleShape)
           .clickable { handle.goBack() },
       ) {
@@ -1391,13 +1413,13 @@ private fun WebMovieBrowserTab(
           Icons.AutoMirrored.Filled.ArrowBack,
           contentDescription = "Browser back",
           tint = TextPrimary,
-          modifier = Modifier.size(17.dp),
+          modifier = Modifier.size(16.dp),
         )
       }
       Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-          .size(32.dp)
+          .size(30.dp)
           .clip(CircleShape)
           .clickable { handle.goForward() },
       ) {
@@ -1405,7 +1427,22 @@ private fun WebMovieBrowserTab(
           Icons.AutoMirrored.Filled.ArrowForward,
           contentDescription = "Browser forward",
           tint = TextPrimary,
-          modifier = Modifier.size(17.dp),
+          modifier = Modifier.size(16.dp),
+        )
+      }
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+          .size(30.dp)
+          .clip(CircleShape)
+          .clickable { navigateTo(DEFAULT_WEB_HOME_URL) }
+          .testTag("web_tab_home_btn"),
+      ) {
+        Icon(
+          Icons.Filled.Home,
+          contentDescription = "Home (Google)",
+          tint = TextPrimary,
+          modifier = Modifier.size(16.dp),
         )
       }
       Box(
@@ -1503,15 +1540,18 @@ private fun WebMovieBrowserTab(
       }
     }
 
-    // Full-height Google / website WebView
+    // Full-height Google / website WebView (session kept strictly in ViewModel RAM only)
     SyncedWebPageHost(
       url = currentUrl,
       handle = handle,
       showReloadPill = false,
+      initialState = sessionState,
+      onSaveState = onSaveSessionState,
       onUrlChanged = { u, t ->
         if (u.isNotBlank()) {
           currentUrl = u
           urlDraft = TextFieldValue(u)
+          onUpdateSessionUrl(u)
         }
         if (t.isNotBlank()) currentTitle = t
       },

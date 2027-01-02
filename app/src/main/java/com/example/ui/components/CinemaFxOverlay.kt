@@ -213,6 +213,7 @@ fun CinemaFxOverlay(
 
   val fx = activeFx
   val lifecycleOwner = LocalLifecycleOwner.current
+  val context = androidx.compose.ui.platform.LocalContext.current
   val progress = remember(fx.fxId) { Animatable(0f) }
 
   DisposableEffect(lifecycleOwner, fx.fxId) {
@@ -230,6 +231,12 @@ fun CinemaFxOverlay(
   LaunchedEffect(fx.fxId) {
     val leadDelay = (fx.executeAtMs - System.currentTimeMillis()).coerceIn(0L, 450L)
     if (leadDelay > 0L) delay(leadDelay)
+    if (fx.fxType == CinemaFxType.HORROR_FACE ||
+      fx.fxType == CinemaFxType.SCREEN_CRACK ||
+      fx.fxType == CinemaFxType.SHOCK_ACTION
+    ) {
+      com.example.cinema.CinemaHaptics.pulseFxImpact(context, enabled = true)
+    }
     progress.snapTo(0f)
     progress.animateTo(
       targetValue = 1f,
