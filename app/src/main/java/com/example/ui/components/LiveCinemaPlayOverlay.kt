@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -138,6 +139,7 @@ fun LiveCinemaPlayOverlay(
 
   LaunchedEffect(shouldTick) {
     if (!shouldTick) return@LaunchedEffect
+    frameNowMs = System.currentTimeMillis()
     var lastPruneMs = 0L
     while (true) {
       withFrameNanos {
@@ -379,103 +381,110 @@ fun LiveCinemaPlayOverlay(
 
       // 3. Crisp Emoji Stamps + Localized 56.dp Catch Targets (never blocks rest of video!)
       canvasState.stamps.forEach { stamp ->
-        val alpha = LiveCanvasRules.stampAlpha(stamp, nowMs)
-        if (alpha <= 0.005f) return@forEach
-        val elapsed = (nowMs - stamp.createdAtMs).coerceAtLeast(0L)
-        val cx = NormalizedViewportMath.toViewportX(stamp.nx, widthPx)
-        val cy = NormalizedViewportMath.toViewportY(stamp.ny, heightPx)
-        val catchable = LiveCanvasRules.isStampCatchable(stamp, nowMs)
+        key(stamp.id) {
+          val alpha = LiveCanvasRules.stampAlpha(stamp, nowMs)
+          if (alpha > 0.005f) {
+            val elapsed = (nowMs - stamp.createdAtMs).coerceAtLeast(0L)
+            val cx = NormalizedViewportMath.toViewportX(stamp.nx, widthPx)
+            val cy = NormalizedViewportMath.toViewportY(stamp.ny, heightPx)
+            val catchable = LiveCanvasRules.isStampCatchable(stamp, nowMs)
 
-        val scale = when (stamp.stampType) {
-          PlayStampType.TOMATO -> {
-            val t = (elapsed.toFloat() / 220f).coerceIn(0f, 1f)
-            1.9f - 0.9f * t
-          }
-          PlayStampType.ROSE -> {
-            val t = (elapsed.toFloat() / 420f).coerceIn(0f, 1f)
-            when {
-              t < 0.6f -> 0.4f + (t / 0.6f) * 0.8f
-              else -> 1.2f - ((t - 0.6f) / 0.4f) * 0.2f
+            val scale = when (stamp.stampType) {
+              PlayStampType.TOMATO -> {
+                val t = (elapsed.toFloat() / 220f).coerceIn(0f, 1f)
+                1.9f - 0.9f * t
+              }
+              PlayStampType.ROSE -> {
+                val t = (elapsed.toFloat() / 420f).coerceIn(0f, 1f)
+                when {
+                  t < 0.6f -> 0.4f + (t / 0.6f) * 0.8f
+                  else -> 1.2f - ((t - 0.6f) / 0.4f) * 0.2f
+                }
+              }
+              else -> {
+                val t = (elapsed.toFloat() / 360f).coerceIn(0f, 1f)
+                when {
+                  t < 0.55f -> 0.35f + (t / 0.55f) * 0.9f
+                  else -> 1.25f - ((t - 0.55f) / 0.45f) * 0.25f
+                }
+              }
             }
-          }
-          else -> {
-            val t = (elapsed.toFloat() / 360f).coerceIn(0f, 1f)
-            when {
-              t < 0.55f -> 0.35f + (t / 0.55f) * 0.9f
-              else -> 1.25f - ((t - 0.55f) / 0.45f) * 0.25f
+            val slideYPx = if (stamp.stampType == PlayStampType.TOMATO) {
+              with(density) { (((elapsed - 400L).coerceAtLeast(0L) / 3600f) * 18.dp.toPx()) }
+            } else {
+              0f
             }
-          }
-        }
-        val slideYPx = if (stamp.stampType == PlayStampType.TOMATO) {
-          with(density) { (((elapsed - 400L).coerceAtLeast(0L) / 3600f) * 18.dp.toPx()) }
-        } else {
-          0f
-        }
-        val rot = when (stamp.stampType) {
-          PlayStampType.TOMATO -> 0f
-          PlayStampType.ROSE -> sin(elapsed * 0.004f) * 6f
-          else -> sin(elapsed * 0.006f) * 9f
-        }
-        val targetSizePx = with(density) { 56.dp.toPx() }
-        val interactionSource = remember(stamp.id) { MutableInteractionSource() }
+            val rot = when (stamp.stampType) {
+              PlayStampType.TOMATO -> 0f
+              PlayStampType.ROSE -> sin(elapsed * 0.004f) * 6f
+              else -> sin(elapsed * 0.006f) * 9f
+            }
+            val targetSizePx = with(density) { 56.dp.toPx() }
+            val interactionSource = remember(stamp.id) { MutableInteractionSource() }
 
-        Box(
-          contentAlignment = Alignment.Center,
-          modifier = Modifier
-            .size(56.dp)
-            .offset {
-              IntOffset(
-                (cx - targetSizePx / 2f).roundToInt(),
-                (cy - targetSizePx / 2f + slideYPx).roundToInt(),
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .size(56.dp)
+                .offset {
+                  IntOffset(
+                    (cx - targetSizePx / 2f).roundToInt(),
+                    (cy - targetSizePx / 2f + slideYPx).roundToInt(),
+                  )
+                }
+                .then(
+                  if (catchable) {
+                    Modifier
+                      .semantics { contentDescription = "Catch ${stamp.stampType.label}" }
+                      .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = { onCatchStamp(stamp) },
+                      )
+                      .testTag("catch_stamp_${stamp.id}")
+                  } else {
+                    Modifier
+                  },
+                ),
+            ) {
+              Text(
+                text = stamp.stampType.emoji,
+                fontSize = 36.sp,
+                modifier = Modifier.graphicsLayer {
+                  scaleX = scale
+                  scaleY = scale
+                  rotationZ = rot
+                  this.alpha = alpha
+                },
               )
             }
-            .then(
-              if (catchable) {
-                Modifier
-                  .semantics { contentDescription = "Catch ${stamp.stampType.label}" }
-                  .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = { onCatchStamp(stamp) },
-                  )
-                  .testTag("catch_stamp_${stamp.id}")
-              } else {
-                Modifier
-              },
-            ),
-        ) {
-          Text(
-            text = stamp.stampType.emoji,
-            fontSize = 36.sp,
-            modifier = Modifier.graphicsLayer {
-              scaleX = scale
-              scaleY = scale
-              rotationZ = rot
-              this.alpha = alpha
-            },
-          )
+          }
         }
       }
 
       // 4. Floating Comic Speech Bubbles (edge-clamped so text never clips!)
       canvasState.bubbles.forEach { bubble ->
-        ComicSpeechBubbleOverlay(
-          bubble = bubble,
-          nowMs = nowMs,
-          viewportWidthPx = widthPx,
-          viewportHeightPx = heightPx,
-        )
+        key(bubble.id) {
+          ComicSpeechBubbleOverlay(
+            bubble = bubble,
+            nowMs = nowMs,
+            viewportWidthPx = widthPx,
+            viewportHeightPx = heightPx,
+          )
+        }
       }
 
       // 5. Floating "💋 Caught!" / "❤️ Caught!" badges
       canvasState.catchBursts.forEach { burst ->
-        HeartCatchBadgeOverlay(
-          burst = burst,
-          nowMs = nowMs,
-          viewportWidthPx = widthPx,
-          viewportHeightPx = heightPx,
-        )
+        key(burst.id) {
+          HeartCatchBadgeOverlay(
+            burst = burst,
+            nowMs = nowMs,
+            viewportWidthPx = widthPx,
+            viewportHeightPx = heightPx,
+          )
+        }
       }
     }
 
@@ -752,7 +761,7 @@ private fun PlayModeMiniToolbar(
             .size(48.dp)
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.12f))
-            .clickable(onClick = onClose)
+            .clickable(role = Role.Button, onClick = onClose)
             .testTag("play_mode_close_button"),
         ) {
           Icon(
