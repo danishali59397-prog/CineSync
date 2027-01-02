@@ -135,6 +135,56 @@ object CinemaHaptics {
     pulseInternal(context, durationMs = 60L, amplitude = 180)
   }
 
+  /** Double micro-haptic tap (`[0, 50, 70, 50]ms`) for the 👀 Partner Scene Nudge. */
+  fun pulseSceneNudge(context: Context, enabled: Boolean) {
+    if (!enabled) return
+    try {
+      val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+        vm?.defaultVibrator
+      } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+      } ?: return
+      if (!vibrator.hasVibrator()) return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        vibrator.vibrate(VibrationEffect.createWaveform(SceneNudgeGuard.HAPTIC_PATTERN_MS, -1))
+      } else {
+        @Suppress("DEPRECATION")
+        vibrator.vibrate(SceneNudgeGuard.HAPTIC_PATTERN_MS, -1)
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  /** Crisp 40ms micro-haptic pulse for 🍅 Tomato Splat impact. */
+  fun pulseTomatoSplat(context: Context, enabled: Boolean) {
+    if (!enabled) return
+    pulseInternal(context, durationMs = LiveCanvasRules.TOMATO_SPLAT_HAPTIC_MS, amplitude = 165)
+  }
+
+  /** Double heartbeat haptic (`[0, 45, 65, 45]ms`) when a 💋/❤️ stamp is caught. */
+  fun pulseHeartCatch(context: Context, enabled: Boolean) {
+    if (!enabled) return
+    try {
+      val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+        vm?.defaultVibrator
+      } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+      } ?: return
+      if (!vibrator.hasVibrator()) return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        vibrator.vibrate(VibrationEffect.createWaveform(LiveCanvasRules.HEART_CATCH_HAPTIC_MS, -1))
+      } else {
+        @Suppress("DEPRECATION")
+        vibrator.vibrate(LiveCanvasRules.HEART_CATCH_HAPTIC_MS, -1)
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
   private fun pulseInternal(context: Context, durationMs: Long, amplitude: Int) {
     try {
       val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

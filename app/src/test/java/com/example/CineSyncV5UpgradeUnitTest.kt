@@ -2,7 +2,6 @@ package com.example
 
 import com.example.cinema.HighlightSparksTracker
 import com.example.cinema.SmartMediaBrain
-import com.example.cinema.SoundboardCooldownGuard
 import com.example.cinema.SyncComboDetector
 import com.example.model.StreamQualityPreset
 import com.example.stream.HttpRangeParser
@@ -285,17 +284,5 @@ class CineSyncV5UpgradeUnitTest {
       tracker.recordActivity(i * 30_000L)
     }
     assertEquals(HighlightSparksTracker.MAX_SPARKS, tracker.snapshot().size)
-  }
-
-  @Test
-  fun soundboardCooldownGuard_enforcesCooldownAndMute() {
-    val guard = SoundboardCooldownGuard()
-    assertFalse(guard.canPlay(nowMs = 1_000L, isMuted = true))
-    assertTrue(guard.canPlay(nowMs = 1_000L, isMuted = false))
-    guard.markPlayed(1_000L)
-    assertFalse(guard.canPlay(nowMs = 3_999L, isMuted = false))
-    assertEquals(1, guard.remainingCooldownSec(3_500L))
-    assertTrue(guard.canPlay(nowMs = 4_000L, isMuted = false))
-    assertEquals(0, guard.remainingCooldownSec(4_000L))
   }
 }

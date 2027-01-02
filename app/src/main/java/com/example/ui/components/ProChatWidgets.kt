@@ -48,8 +48,6 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -691,60 +689,6 @@ fun QuickProChipsRow(
             color = Color.White,
             maxLines = 1,
           )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-fun LiveStarRatingCard(
-  myRating: Int,
-  partnerRating: Int,
-  partnerName: String,
-  onSelectRating: (Int) -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  Surface(
-    color = OledSurfaceElevated,
-    border = BorderStroke(0.8.dp, IndigoAccent.copy(alpha = 0.4f)),
-    shape = RoundedCornerShape(14.dp),
-    modifier = modifier
-      .fillMaxWidth()
-      .testTag("live_star_rating_card"),
-  ) {
-    Column(
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Text("⭐ Rate Movie", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-        Text(
-          text = "You: ${if (myRating > 0) "$myRating/5" else "–"}  •  ${partnerName.ifBlank { "Partner" }}: ${if (partnerRating > 0) "$partnerRating/5" else "–"}",
-          color = SyncCyan,
-          fontSize = 11.sp,
-          fontWeight = FontWeight.SemiBold,
-        )
-      }
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-      ) {
-        (1..5).forEach { star ->
-          IconButton(
-            onClick = { onSelectRating(star) },
-            modifier = Modifier.testTag("live_rate_star_$star"),
-          ) {
-            Icon(
-              imageVector = if (star <= myRating) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-              contentDescription = "Rate $star stars",
-              tint = if (star <= myRating) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.45f),
-            )
-          }
         }
       }
     }

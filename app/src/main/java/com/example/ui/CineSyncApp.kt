@@ -83,7 +83,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val customBroker by viewModel.customBrokerUrl.collectAsStateWithLifecycle()
   val repoOverride by viewModel.githubRepoOverride.collectAsStateWithLifecycle()
   val autoPip by viewModel.autoPipEnabled.collectAsStateWithLifecycle()
-  val muteVoiceNotes by viewModel.muteVoiceNotes.collectAsStateWithLifecycle()
   val skipIntroSeconds by viewModel.skipIntroSeconds.collectAsStateWithLifecycle()
   val eyeCareDim by viewModel.eyeCareDimFraction.collectAsStateWithLifecycle()
   val audioPreset by viewModel.audioPreset.collectAsStateWithLifecycle()
@@ -115,9 +114,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
   val partnerStatusPill by viewModel.partnerStatusPill.collectAsStateWithLifecycle()
   val nudgeBanner by viewModel.nudgeBanner.collectAsStateWithLifecycle()
   val partnerIsTyping by viewModel.partnerIsTyping.collectAsStateWithLifecycle()
-  val incomingVoiceLabel by viewModel.incomingVoiceLabel.collectAsStateWithLifecycle()
-  val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
-  val recordingElapsedSec by viewModel.recordingElapsedSec.collectAsStateWithLifecycle()
   val selfReady by viewModel.selfReady.collectAsStateWithLifecycle()
   val partnerReady by viewModel.partnerReady.collectAsStateWithLifecycle()
   val countdownNumber by viewModel.countdownNumber.collectAsStateWithLifecycle()
@@ -168,8 +164,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
 
   // V5 Master Upgrade state
   val slowNetAntiBuffer by viewModel.slowNetAntiBuffer.collectAsStateWithLifecycle()
-  val soundboardMuted by viewModel.soundboardMuted.collectAsStateWithLifecycle()
-  val soundboardCooldownSec by viewModel.soundboardCooldownSec.collectAsStateWithLifecycle()
   val turnServerUrl by viewModel.turnServerUrl.collectAsStateWithLifecycle()
   val turnUsername by viewModel.turnUsername.collectAsStateWithLifecycle()
   val turnCredential by viewModel.turnCredential.collectAsStateWithLifecycle()
@@ -191,11 +185,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
       cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
     }
   }
-
-  val hasAudioPermission = ContextCompat.checkSelfPermission(
-    context,
-    Manifest.permission.RECORD_AUDIO,
-  ) == PackageManager.PERMISSION_GRANTED
 
   var lastHomeBackMs by remember { mutableLongStateOf(0L) }
 
@@ -228,15 +217,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
     }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-  }
-
-  // Lazy RECORD_AUDIO runtime permission launcher (ONLY triggered when user taps mic!)
-  val micPermissionLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    if (!granted) {
-      Toast.makeText(context, "Microphone permission needed for Hold-to-Talk voice notes", Toast.LENGTH_SHORT).show()
-    }
   }
 
   // Zero-permission SAF pickers
@@ -389,11 +369,7 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
         viewModel = viewModel,
         inPipMode = inPipMode,
         isAppInForeground = isAppInForeground,
-        hasAudioPermission = hasAudioPermission,
         turnConfig = turnConfig,
-        onLaunchMicPermission = {
-          micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        },
         onChooseLocalMovie = {
           moviePickerLauncher.launch(arrayOf("video/*", "application/octet-stream"))
         },
@@ -568,11 +544,9 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
               selectedPreset = audioPreset,
               eyeCareDimFraction = eyeCareDim,
               skipIntroSeconds = skipIntroSeconds,
-              muteVoiceNotes = muteVoiceNotes,
               onSelectPreset = viewModel::selectAudioPreset,
               onEyeCareDimChange = viewModel::setEyeCareDim,
               onSkipIntroPresetChange = viewModel::setSkipIntroPreset,
-              onToggleMuteVoiceNotes = viewModel::setMuteVoiceNotes,
               onDismiss = viewModel::closeAllOverlays,
             )
             dialogs.showBookmarksSheet -> SceneBookmarksSheet(
@@ -619,7 +593,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
                 canControlPlayback = viewModel.canControlPlayback(),
                 pointerModeEnabled = pointerModeEnabled,
                 cinemaFocusMode = cinemaFocusMode,
-                muteVoiceNotes = muteVoiceNotes,
                 skipIntroSeconds = skipIntroSeconds,
                 nudgeCooldownSec = nudgeCooldownSec,
                 clarityActiveLabel = if (clarityRewindState.active) "${clarityRewindState.remainingSec}s" else "",
@@ -641,7 +614,6 @@ fun CineSyncApp(viewModel: CineSyncViewModel = viewModel()) {
                 onCycleResizeMode = viewModel::cycleResizeMode,
                 onTogglePolicy = viewModel::toggleControlPolicy,
                 onToggleFocusMode = viewModel::toggleFocusMode,
-                onToggleMuteVoice = { viewModel.setMuteVoiceNotes(!muteVoiceNotes) },
                 onToggleLock = viewModel::toggleLock,
                 onOpenRating = viewModel::openRatingSheet,
                 onTogglePortraitTheater = viewModel::togglePortraitTheaterMode,
@@ -834,9 +806,7 @@ private fun PlayerRoomRoute(
   viewModel: CineSyncViewModel,
   inPipMode: Boolean,
   isAppInForeground: Boolean,
-  hasAudioPermission: Boolean,
   turnConfig: com.example.stream.TurnServerConfig,
-  onLaunchMicPermission: () -> Unit,
   onChooseLocalMovie: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -858,10 +828,6 @@ private fun PlayerRoomRoute(
   val partnerStatusPill by viewModel.partnerStatusPill.collectAsStateWithLifecycle()
   val nudgeBanner by viewModel.nudgeBanner.collectAsStateWithLifecycle()
   val partnerIsTyping by viewModel.partnerIsTyping.collectAsStateWithLifecycle()
-  val incomingVoiceLabel by viewModel.incomingVoiceLabel.collectAsStateWithLifecycle()
-  val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
-  val recordingElapsedSec by viewModel.recordingElapsedSec.collectAsStateWithLifecycle()
-  val muteVoiceNotes by viewModel.muteVoiceNotes.collectAsStateWithLifecycle()
   val selfReady by viewModel.selfReady.collectAsStateWithLifecycle()
   val partnerReady by viewModel.partnerReady.collectAsStateWithLifecycle()
   val countdownNumber by viewModel.countdownNumber.collectAsStateWithLifecycle()
@@ -897,8 +863,9 @@ private fun PlayerRoomRoute(
   val cooperativeHold by viewModel.cooperativeHold.collectAsStateWithLifecycle()
   val activeCombo by viewModel.activeComboEvent.collectAsStateWithLifecycle()
   val highlightSparks by viewModel.highlightSparks.collectAsStateWithLifecycle()
-  val soundboardMuted by viewModel.soundboardMuted.collectAsStateWithLifecycle()
-  val soundboardCooldownSec by viewModel.soundboardCooldownSec.collectAsStateWithLifecycle()
+  val sceneNudgePulseActive by viewModel.sceneNudgePulseActive.collectAsStateWithLifecycle()
+  val sceneNudgeCooldownSec by viewModel.sceneNudgeCooldownSec.collectAsStateWithLifecycle()
+  val sceneNudgeToast by viewModel.sceneNudgeToast.collectAsStateWithLifecycle()
   val isInSyncPulse by viewModel.isInSyncPulse.collectAsStateWithLifecycle()
   val showDurationMismatchSlider by viewModel.showDurationMismatchSlider.collectAsStateWithLifecycle()
   val sharedQueue by viewModel.sharedQueue.collectAsStateWithLifecycle()
@@ -907,13 +874,13 @@ private fun PlayerRoomRoute(
   val partnerLiveMood by viewModel.partnerLiveMood.collectAsStateWithLifecycle()
   val cinemaFloatMessage by viewModel.cinemaFloatMessage.collectAsStateWithLifecycle()
   val syncPulseActive by viewModel.syncPulseActive.collectAsStateWithLifecycle()
-  val myLiveStarRating by viewModel.myLiveStarRating.collectAsStateWithLifecycle()
-  val partnerStarRating by viewModel.partnerRating.collectAsStateWithLifecycle()
   val activeCinemaFx by viewModel.activeCinemaFx.collectAsStateWithLifecycle()
   val fxCooldownUntilMs by viewModel.fxCooldownUntilMs.collectAsStateWithLifecycle()
   val syncStatusBadge by viewModel.syncStatusBadge.collectAsStateWithLifecycle()
   val activeYtQualityRaw by viewModel.activeYtQualityRaw.collectAsStateWithLifecycle()
   val sessionWebTabUrl by viewModel.sessionWebTabUrl.collectAsStateWithLifecycle()
+  val liveCanvasState by viewModel.liveCanvasState.collectAsStateWithLifecycle()
+  val playModeEnabled by viewModel.playModeEnabled.collectAsStateWithLifecycle()
 
   PlayerRoomScreen(
     session = session,
@@ -943,10 +910,6 @@ private fun PlayerRoomRoute(
     onReactToMessage = viewModel::toggleChatReaction,
     onTagScene = viewModel::sendSceneBookmarkMessage,
     onJumpToScene = viewModel::jumpToSceneTimestamp,
-    incomingVoiceLabel = incomingVoiceLabel,
-    isRecordingVoice = isRecordingVoice,
-    recordingElapsedSec = recordingElapsedSec,
-    muteVoiceNotes = muteVoiceNotes,
     selfReady = selfReady,
     partnerReady = partnerReady,
     countdownNumber = countdownNumber,
@@ -988,20 +951,6 @@ private fun PlayerRoomRoute(
     onOpenAudioEnhancerSheet = viewModel::openAudioEnhancerSheet,
     onOpenBookmarksSheet = viewModel::openBookmarksSheet,
     onOpenQueueSheet = viewModel::openQueueSheet,
-    onStartVoiceHold = {
-      val granted = ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.RECORD_AUDIO,
-      ) == PackageManager.PERMISSION_GRANTED
-      if (granted) {
-        viewModel.startVoiceRecording()
-      } else {
-        onLaunchMicPermission()
-      }
-    },
-    onStopVoiceSend = viewModel::stopVoiceRecordingAndSend,
-    onCancelVoice = viewModel::cancelVoiceRecording,
-    onToggleMuteVoiceNotes = { viewModel.setMuteVoiceNotes(!muteVoiceNotes) },
     onToggleChat = viewModel::toggleChatDrawer,
     onSendChat = viewModel::sendChatMessage,
     onSendReaction = viewModel::sendReaction,
@@ -1037,8 +986,6 @@ private fun PlayerRoomRoute(
     clarityRewindState = clarityRewindState,
     sleepTimerState = sleepTimerState,
     customQuickReplies = customQuickReplies,
-    hasAudioPermission = hasAudioPermission,
-    onRequestAudioPermission = onLaunchMicPermission,
     onTogglePortraitTheater = viewModel::togglePortraitTheaterMode,
     onTriggerClarityRewind = viewModel::triggerSmartClarityRewind,
     onOpenSleepTimer = viewModel::openSleepTimerSheet,
@@ -1066,8 +1013,6 @@ private fun PlayerRoomRoute(
     cooperativeHold = cooperativeHold,
     activeCombo = activeCombo,
     highlightSparks = highlightSparks,
-    soundboardMuted = soundboardMuted,
-    soundboardCooldownSec = soundboardCooldownSec,
     isInSyncPulse = isInSyncPulse,
     showDurationMismatchSlider = showDurationMismatchSlider,
     onWebRtcSignal = viewModel::onWebRtcSignal,
@@ -1078,8 +1023,10 @@ private fun PlayerRoomRoute(
     onOpenSettings = viewModel::openSettings,
     onOpenChangeVideo = viewModel::openChangeVideoDialog,
     onPlayAnywayFromHold = viewModel::playAnywayFromHold,
-    onPlaySoundboard = viewModel::playSoundboardSound,
-    onToggleSoundboardMute = viewModel::toggleSoundboardMute,
+    sceneNudgePulseActive = sceneNudgePulseActive,
+    sceneNudgeCooldownSec = sceneNudgeCooldownSec,
+    sceneNudgeToast = sceneNudgeToast,
+    onSendSceneNudge = viewModel::sendSceneNudge,
     onForceResync = viewModel::forceResyncNow,
     onSceneOffsetChange = viewModel::setSceneOffsetMs,
     onSelectStreamQuality = viewModel::setStreamQuality,
@@ -1094,8 +1041,6 @@ private fun PlayerRoomRoute(
     partnerLiveMood = partnerLiveMood,
     cinemaFloatMessage = cinemaFloatMessage,
     syncPulseActive = syncPulseActive,
-    myStarRating = myLiveStarRating,
-    partnerStarRating = partnerStarRating,
     onPinMessage = viewModel::pinChatMessage,
     onEditMessage = viewModel::editChatMessage,
     onUnsendMessage = viewModel::unsendChatMessage,
@@ -1105,7 +1050,6 @@ private fun PlayerRoomRoute(
     onSendDoodle = viewModel::sendDoodleSticker,
     onSelectMood = viewModel::setUserMood,
     onSendSyncPulse = viewModel::sendSyncPulse,
-    onSubmitLiveRating = viewModel::submitLiveStarRating,
     onQuickProChipTap = viewModel::handleQuickProChip,
     onGetCurrentPositionMs = viewModel::getCurrentPlaybackPositionMs,
     onDismissCinemaFloat = viewModel::dismissCinemaFloat,
@@ -1123,6 +1067,16 @@ private fun PlayerRoomRoute(
     sessionWebTabState = viewModel.getSessionWebTabState(),
     onUpdateWebTabUrl = viewModel::updateSessionWebTabUrl,
     onSaveWebTabState = viewModel::saveSessionWebTabState,
+    liveCanvasState = liveCanvasState,
+    playModeEnabled = playModeEnabled,
+    onTogglePlayMode = viewModel::togglePlayMode,
+    onCanvasStrokeStream = viewModel::streamCanvasStroke,
+    onCanvasPlaceStamp = viewModel::placeCanvasStamp,
+    onCanvasPlaceBubble = viewModel::placeCanvasBubble,
+    onCanvasCatchStamp = viewModel::catchCanvasStamp,
+    onCanvasPruneExpired = viewModel::pruneExpiredCanvasItems,
+    onClearLiveCanvas = viewModel::clearLiveCanvas,
+    onCanvasPlaybackChanged = viewModel::onCanvasPlaybackStateChanged,
   )
 }
 

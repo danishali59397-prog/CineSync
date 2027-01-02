@@ -154,8 +154,6 @@ fun ChatDrawerOverlay(
   visible: Boolean,
   messages: List<ChatMessage>,
   quickReplies: List<String> = QuickRepliesCodec.DEFAULTS,
-  hasAudioPermission: Boolean = false,
-  onRequestAudioPermission: () -> Unit = {},
   partnerName: String = "",
   partnerIsTyping: Boolean = false,
   isAppInForeground: Boolean = true,
@@ -184,9 +182,6 @@ fun ChatDrawerOverlay(
   onOpenDoodlePad: (() -> Unit)? = null,
   onQuickProChipTap: ((ProQuickChip) -> Unit)? = null,
   onSendSyncPulse: (() -> Unit)? = null,
-  myStarRating: Int = 0,
-  partnerStarRating: Int = 0,
-  onSubmitLiveRating: ((Int) -> Unit)? = null,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -589,41 +584,31 @@ fun ChatDrawerOverlay(
             }
           }
 
-            if (onSendSyncPulse != null || onSubmitLiveRating != null) {
+            if (onSendSyncPulse != null) {
               Column(
                 modifier = Modifier
                   .fillMaxWidth()
                   .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
               ) {
-                if (onSendSyncPulse != null) {
-                  Surface(
-                    onClick = {
-                      onSendSyncPulse()
-                      extrasTrayOpen = false
-                    },
-                    color = CinemaCoral.copy(alpha = 0.16f),
-                    border = BorderStroke(0.8.dp, CinemaCoral.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("send_sync_pulse_chip"),
+                Surface(
+                  onClick = {
+                    onSendSyncPulse()
+                    extrasTrayOpen = false
+                  },
+                  color = CinemaCoral.copy(alpha = 0.16f),
+                  border = BorderStroke(0.8.dp, CinemaCoral.copy(alpha = 0.6f)),
+                  shape = RoundedCornerShape(999.dp),
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("send_sync_pulse_chip"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
-                    Row(
-                      modifier = Modifier.padding(horizontal = 12.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                      Icon(Icons.Rounded.Favorite, contentDescription = "Send sync pulse", tint = CinemaCoral, modifier = Modifier.size(16.dp))
-                      Text("💞 Sync Pulse (5s)", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
+                    Icon(Icons.Rounded.Favorite, contentDescription = "Send sync pulse", tint = CinemaCoral, modifier = Modifier.size(16.dp))
+                    Text("💞 Sync Pulse (5s)", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                   }
-                }
-                if (onSubmitLiveRating != null) {
-                  LiveStarRatingCard(
-                    myRating = myStarRating,
-                    partnerRating = partnerStarRating,
-                    partnerName = partnerName,
-                    onSelectRating = onSubmitLiveRating,
-                  )
                 }
               }
             }
@@ -637,8 +622,6 @@ fun ChatDrawerOverlay(
 
             CinemaTypingBar(
               quickReplies = quickReplies,
-              hasAudioPermission = hasAudioPermission,
-              onRequestAudioPermission = onRequestAudioPermission,
               onSend = { text, isSpoiler ->
                 onSendReply(text, isSpoiler, replyingTo)
                 replyingTo = null

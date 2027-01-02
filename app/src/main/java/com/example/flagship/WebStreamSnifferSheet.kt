@@ -412,6 +412,9 @@ fun WebStreamSnifferSheet(
               // Strip "; wv" so websites treat this as standard Mobile Chrome
               userAgentString = userAgentString.replace("; wv", "")
             }
+            val cachedUaRef = java.util.concurrent.atomic.AtomicReference(settings.userAgentString.orEmpty())
+            val cachedUrlRef = java.util.concurrent.atomic.AtomicReference(startUrl)
+            val cachedTitleRef = java.util.concurrent.atomic.AtomicReference("")
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
@@ -422,7 +425,10 @@ fun WebStreamSnifferSheet(
               }
 
               override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) currentPageTitle = title
+                if (!title.isNullOrBlank()) {
+                  cachedTitleRef.set(title)
+                  currentPageTitle = title
+                }
               }
 
               override fun onCreateWindow(
@@ -449,6 +455,7 @@ fun WebStreamSnifferSheet(
                 super.onPageStarted(view, url, favicon)
                 isPageLoading = true
                 if (!url.isNullOrBlank() && url != "about:blank") {
+                  cachedUrlRef.set(url)
                   currentPageUrl = url
                   addressField = TextFieldValue(url)
                 }
@@ -461,15 +468,25 @@ fun WebStreamSnifferSheet(
                 isPageLoading = false
                 loadProgress = 100
                 if (!url.isNullOrBlank() && url != "about:blank") {
+                  cachedUrlRef.set(url)
                   currentPageUrl = url
                   addressField = TextFieldValue(url)
                 }
-                if (!view?.title.isNullOrBlank()) {
-                  currentPageTitle = view?.title.orEmpty()
+                val title = view?.title.orEmpty()
+                if (title.isNotBlank()) {
+                  cachedTitleRef.set(title)
+                  currentPageTitle = title
                 }
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
                 inspectDomForVideos(view)
+              }
+
+              override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (!url.isNullOrBlank() && url != "about:blank") {
+                  cachedUrlRef.set(url)
+                }
               }
 
               override fun shouldInterceptRequest(
@@ -477,22 +494,28 @@ fun WebStreamSnifferSheet(
                 request: WebResourceRequest?,
               ): WebResourceResponse? {
                 val reqUrl = request?.url?.toString().orEmpty()
+                val safePageUrl = cachedUrlRef.get().ifBlank { startUrl }
+                val safePageTitle = cachedTitleRef.get()
+                val safeUa = cachedUaRef.get()
                 val streamCookie = runCatching { CookieManager.getInstance().getCookie(reqUrl).orEmpty() }.getOrDefault("")
-                val pageCookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl).orEmpty() }.getOrDefault("")
+                val pageCookie = runCatching { CookieManager.getInstance().getCookie(safePageUrl).orEmpty() }.getOrDefault("")
                 val mergedCookie = listOf(streamCookie, pageCookie).filter { it.isNotBlank() }.distinct().joinToString("; ")
                 val reqHeaders = request?.requestHeaders.orEmpty().toMutableMap()
-                if (reqHeaders.keys.none { it.equals("Referer", ignoreCase = true) } && currentPageUrl.isNotBlank()) {
-                  reqHeaders["Referer"] = currentPageUrl
+                if (reqHeaders.keys.none { it.equals("Referer", ignoreCase = true) } && safePageUrl.isNotBlank()) {
+                  reqHeaders["Referer"] = safePageUrl
                 }
                 if (reqHeaders.keys.none { it.equals("Origin", ignoreCase = true) }) {
-                  val origin = PlaybackSourceRouter.originFromUrl(currentPageUrl)
+                  val origin = PlaybackSourceRouter.originFromUrl(safePageUrl)
                   if (origin.isNotBlank()) reqHeaders["Origin"] = origin
+                }
+                if (reqHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) } && safeUa.isNotBlank()) {
+                  reqHeaders["User-Agent"] = safeUa
                 }
                 val hit = StreamSnifferFilter.inspect(
                   rawUrl = reqUrl,
                   requestHeaders = reqHeaders,
-                  pageUrl = currentPageUrl,
-                  pageTitle = currentPageTitle,
+                  pageUrl = safePageUrl,
+                  pageTitle = safePageTitle,
                   cookie = mergedCookie,
                 )
                 if (hit != null) {

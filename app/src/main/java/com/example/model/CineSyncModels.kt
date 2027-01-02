@@ -120,6 +120,11 @@ enum class SyncEventType {
   SYNC_BUFFER_HOLD,
   SYNC_STATE_REQUEST,
   SYNC_STATE_SNAPSHOT,
+  SCENE_NUDGE,
+  CANVAS_STROKE,
+  CANVAS_STAMP,
+  CANVAS_BUBBLE,
+  CANVAS_CATCH,
 }
 
 @Immutable
@@ -491,6 +496,9 @@ data class ReactionParticle(
   val laneFraction: Float = 0.5f,
   val spawnedAtMs: Long = 0L,
   val active: Boolean = false,
+  val fontSizeSp: Float = 58f,
+  val fanDriftPx: Float = 0f,
+  val comboCount: Int = 1,
 )
 
 @Immutable

@@ -32,6 +32,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -82,7 +84,6 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -150,11 +151,16 @@ import androidx.media3.ui.SubtitleView
 import com.example.R
 import com.example.audio.CinemaSubtitleStyle
 import com.example.audio.SubtitleColorChoice
+import com.example.cinema.CanvasStamp
 import com.example.cinema.CinemaSleepTimer
 import com.example.cinema.ClarityRewindState
 import com.example.cinema.IntermissionState
+import com.example.cinema.LiveCanvasState
 import com.example.cinema.LivePoll
+import com.example.cinema.NormalizedPoint
 import com.example.cinema.PartnerPresence
+import com.example.cinema.PlayBubbleCaption
+import com.example.cinema.PlayStampType
 import com.example.cinema.QuickRepliesCodec
 import com.example.cinema.SleepTimerState
 import com.example.cinema.SpoilerChatCodec
@@ -196,6 +202,7 @@ import com.example.ui.components.NewMessageJumpPill
 import com.example.ui.components.PartnerTypingPill
 import com.example.ui.components.FloatingReactionsLayer
 import com.example.ui.components.IntermissionOverlay
+import com.example.ui.components.LiveCinemaPlayOverlay
 import com.example.ui.components.LivePollCornerPill
 import com.example.ui.components.PointerRipple
 import com.example.ui.components.ScreenPointerOverlay
@@ -210,7 +217,6 @@ import com.example.ui.theme.OledObsidian
 import com.example.ui.theme.OledSurface
 import com.example.ui.theme.OledSurfaceElevated
 import com.example.ui.theme.SyncCyan
-import com.example.cinema.CinemaSoundType
 import com.example.cinema.HighlightSpark
 import com.example.cinema.SmartMediaBrain
 import com.example.cinema.SyncComboDetector
@@ -220,7 +226,7 @@ import com.example.stream.TurnServerConfig
 import com.example.stream.WebRtcP2pHandle
 import com.example.stream.WebRtcP2pVideoHost
 import com.example.sync.CooperativeHoldState
-import com.example.ui.components.CinemaSoundboardStrip
+import com.example.ui.components.AnimatedFaceEmojiGrid
 import com.example.ui.components.HostStreamQualitySelector
 import com.example.ui.components.NatFallbackCard
 import com.example.ui.components.SeekbarHighlightSparks
@@ -237,7 +243,6 @@ import com.example.model.ProQuickChip
 import com.example.ui.components.CinemaFloatOverlay
 import com.example.ui.components.InlineEditMessageDialog
 import com.example.ui.components.LiveMoodPill
-import com.example.ui.components.LiveStarRatingCard
 import com.example.ui.components.NeonDoodlePadDialog
 import com.example.ui.components.PinnedMessageStrip
 import com.example.ui.components.SyncPulseHeartbeatOverlay
@@ -276,10 +281,6 @@ fun PlayerRoomScreen(
   onReactToMessage: (String, String) -> Unit = { _, _ -> },
   onTagScene: () -> Unit = {},
   onJumpToScene: (Long) -> Unit = {},
-  incomingVoiceLabel: String,
-  isRecordingVoice: Boolean,
-  recordingElapsedSec: Int,
-  muteVoiceNotes: Boolean,
   selfReady: Boolean,
   partnerReady: Boolean,
   countdownNumber: Int?,
@@ -313,10 +314,6 @@ fun PlayerRoomScreen(
   onOpenAudioEnhancerSheet: () -> Unit,
   onOpenBookmarksSheet: () -> Unit,
   onOpenQueueSheet: () -> Unit,
-  onStartVoiceHold: () -> Unit,
-  onStopVoiceSend: () -> Unit,
-  onCancelVoice: () -> Unit,
-  onToggleMuteVoiceNotes: () -> Unit,
   onToggleChat: () -> Unit,
   onSendChat: (String) -> Unit,
   onSendReaction: (String) -> Unit,
@@ -354,8 +351,6 @@ fun PlayerRoomScreen(
   clarityRewindState: ClarityRewindState = ClarityRewindState(),
   sleepTimerState: SleepTimerState = SleepTimerState(),
   customQuickReplies: List<String> = QuickRepliesCodec.DEFAULTS,
-  hasAudioPermission: Boolean = false,
-  onRequestAudioPermission: () -> Unit = {},
   onTogglePortraitTheater: () -> Unit = {},
   onTriggerClarityRewind: () -> Unit = {},
   onOpenSleepTimer: () -> Unit = {},
@@ -379,8 +374,6 @@ fun PlayerRoomScreen(
   cooperativeHold: CooperativeHoldState = CooperativeHoldState(),
   activeCombo: SyncComboDetector.ComboEvent? = null,
   highlightSparks: List<HighlightSpark> = emptyList(),
-  soundboardMuted: Boolean = false,
-  soundboardCooldownSec: Int = 0,
   isInSyncPulse: Boolean = true,
   showDurationMismatchSlider: Boolean = false,
   onWebRtcSignal: (String, String) -> Unit = { _, _ -> },
@@ -391,8 +384,10 @@ fun PlayerRoomScreen(
   onOpenSettings: () -> Unit = {},
   onOpenChangeVideo: () -> Unit = {},
   onPlayAnywayFromHold: () -> Unit = {},
-  onPlaySoundboard: (CinemaSoundType) -> Unit = {},
-  onToggleSoundboardMute: () -> Unit = {},
+  sceneNudgePulseActive: Boolean = false,
+  sceneNudgeCooldownSec: Int = 0,
+  sceneNudgeToast: String? = null,
+  onSendSceneNudge: () -> Unit = {},
   onForceResync: () -> Unit = {},
   onSceneOffsetChange: (Long) -> Unit = {},
   onSelectStreamQuality: (StreamQualityPreset) -> Unit = {},
@@ -416,8 +411,6 @@ fun PlayerRoomScreen(
   partnerLiveMood: LiveMood? = null,
   cinemaFloatMessage: ChatMessage? = null,
   syncPulseActive: Boolean = false,
-  myStarRating: Int = 0,
-  partnerStarRating: Int = 0,
   onPinMessage: (String?) -> Unit = {},
   onEditMessage: (String, String) -> Unit = { _, _ -> },
   onUnsendMessage: (String) -> Unit = {},
@@ -425,7 +418,6 @@ fun PlayerRoomScreen(
   onSendDoodle: (String) -> Unit = {},
   onSelectMood: (LiveMood?) -> Unit = {},
   onSendSyncPulse: () -> Unit = {},
-  onSubmitLiveRating: (Int) -> Unit = {},
   onQuickProChipTap: (ProQuickChip) -> Unit = {},
   onGetCurrentPositionMs: (() -> Long)? = null,
   onDismissCinemaFloat: () -> Unit = {},
@@ -445,6 +437,17 @@ fun PlayerRoomScreen(
   sessionWebTabState: android.os.Bundle? = null,
   onUpdateWebTabUrl: (String) -> Unit = {},
   onSaveWebTabState: (android.os.Bundle) -> Unit = {},
+  // Live Cinema Play Mode
+  liveCanvasState: LiveCanvasState = LiveCanvasState(),
+  playModeEnabled: Boolean = false,
+  onTogglePlayMode: () -> Unit = {},
+  onCanvasStrokeStream: (String, List<NormalizedPoint>, Boolean) -> Unit = { _, _, _ -> },
+  onCanvasPlaceStamp: (Float, Float, PlayStampType) -> Unit = { _, _, _ -> },
+  onCanvasPlaceBubble: (Float, Float, PlayBubbleCaption) -> Unit = { _, _, _ -> },
+  onCanvasCatchStamp: (CanvasStamp) -> Unit = {},
+  onCanvasPruneExpired: (Long) -> Unit = {},
+  onClearLiveCanvas: () -> Unit = {},
+  onCanvasPlaybackChanged: (Boolean) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -584,6 +587,7 @@ fun PlayerRoomScreen(
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_STOP) {
         resetWindowBrightnessToSystem()
+        onClearLiveCanvas()
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -592,7 +596,12 @@ fun PlayerRoomScreen(
       ytHandle.setBrightnessFilter("none")
       syncedWebPageHandle.setVideoBrightnessFilter("none")
       resetWindowBrightnessToSystem()
+      onClearLiveCanvas()
     }
+  }
+
+  LaunchedEffect(isPlaying) {
+    onCanvasPlaybackChanged(isPlaying)
   }
 
   LaunchedEffect(isPlaying, intermissionState.active, lastInteractionMs) {
@@ -617,8 +626,8 @@ fun PlayerRoomScreen(
   }
 
   // Calm single HUD auto-hide timer: 3500ms while playing (stays visible while paused or actively scrubbing)
-  LaunchedEffect(hudVisible, isPlaying, isScrubbing, isQualityMenuOpen, showChatDrawer, showQuickTypeBar, isLocked, isRecordingVoice, lastInteractionMs) {
-    if (hudVisible && isPlaying && !isScrubbing && !isQualityMenuOpen && !showChatDrawer && !showQuickTypeBar && !isLocked && !isRecordingVoice) {
+  LaunchedEffect(hudVisible, isPlaying, isScrubbing, isQualityMenuOpen, showChatDrawer, showQuickTypeBar, isLocked, playModeEnabled, lastInteractionMs) {
+    if (hudVisible && isPlaying && !isScrubbing && !isQualityMenuOpen && !showChatDrawer && !showQuickTypeBar && !isLocked && !playModeEnabled) {
       delay(3_500L)
       hudVisible = false
     }
@@ -1128,15 +1137,48 @@ fun PlayerRoomScreen(
               onDismissNudgeBanner()
             }
 
-            // Single non-overlapping top-center transient status toast (priority: Voice > Nudge > Partner/Sync)
+            // 1.5s glowing cinema border pulse around the video container on partner "👀 Look!" nudge
+            androidx.compose.animation.AnimatedVisibility(
+              visible = sceneNudgePulseActive,
+              enter = fadeIn(tween(150)),
+              exit = fadeOut(tween(300)),
+              modifier = Modifier.fillMaxSize(),
+            ) {
+              val borderTransition = rememberInfiniteTransition(label = "scene_nudge_border")
+              val borderAlpha by borderTransition.animateFloat(
+                initialValue = 0.45f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(tween(260), RepeatMode.Reverse),
+                label = "scene_nudge_alpha",
+              )
+              Box(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .border(
+                    width = 3.5.dp,
+                    brush = Brush.linearGradient(
+                      listOf(
+                        SyncCyan.copy(alpha = borderAlpha),
+                        ComposeColor(0xFFFFD54F).copy(alpha = borderAlpha),
+                        CinemaCoral.copy(alpha = borderAlpha),
+                      ),
+                    ),
+                    shape = RoundedCornerShape(if (isLandscape) 0.dp else 12.dp),
+                  )
+                  .testTag("scene_nudge_border_pulse"),
+              )
+            }
+
+            // Single non-overlapping top-center transient status toast (priority: Scene Nudge > Nudge > Partner/Sync)
+            val sceneToast = sceneNudgeToast.orEmpty()
             val toastText = if (session.isSolo) {
               ""
             } else {
-              incomingVoiceLabel
+              sceneToast
                 .ifBlank { nudgeBanner?.text.orEmpty() }
                 .ifBlank { partnerStatusPill }
             }
-            val isNudgeToast = incomingVoiceLabel.isBlank() && nudgeBanner != null
+            val isNudgeToast = sceneToast.isNotBlank() || nudgeBanner != null
             androidx.compose.animation.AnimatedVisibility(
               visible = toastText.isNotBlank(),
               enter = fadeIn(tween(180)),
@@ -1146,10 +1188,10 @@ fun PlayerRoomScreen(
                 .padding(top = if (isLandscape) 58.dp else 8.dp, start = 16.dp, end = 16.dp),
             ) {
               val toastColor = when {
+                sceneToast.isNotBlank() -> ComposeColor(0xFFFFD54F)
                 isNudgeToast -> SyncCyan
                 toastText.contains("joined", ignoreCase = true) || toastText.contains("Synced", ignoreCase = true) -> LockGreen
                 toastText.contains("left", ignoreCase = true) || toastText.contains("offline", ignoreCase = true) -> CinemaCoral
-                incomingVoiceLabel.isNotBlank() -> SyncCyan
                 else -> WarnAmber
               }
               Surface(
@@ -1532,6 +1574,21 @@ fun PlayerRoomScreen(
                 .align(Alignment.TopCenter)
                 .padding(top = if (isLandscape) 64.dp else 12.dp),
             )
+
+            LiveCinemaPlayOverlay(
+              canvasState = liveCanvasState,
+              playModeEnabled = playModeEnabled && !inPipMode,
+              isPlaying = isPlaying,
+              isHostColor = session.isHost,
+              isAppInForeground = isAppInForeground,
+              onStrokeStream = onCanvasStrokeStream,
+              onPlaceStamp = onCanvasPlaceStamp,
+              onPlaceBubble = onCanvasPlaceBubble,
+              onCatchStamp = onCanvasCatchStamp,
+              onPruneExpired = onCanvasPruneExpired,
+              onClosePlayMode = onTogglePlayMode,
+              modifier = Modifier.fillMaxSize(),
+            )
           }
         }
       }
@@ -1591,18 +1648,6 @@ fun PlayerRoomScreen(
                 )
               }
             }
-          }
-
-          if (isRecordingVoice) {
-            Text(
-              text = "Recording ${recordingElapsedSec}s / 10s • Release to send",
-              style = MaterialTheme.typography.labelSmall,
-              color = CinemaCoral,
-              modifier = Modifier
-                .fillMaxWidth()
-                .background(OledObsidian)
-                .padding(horizontal = 14.dp, vertical = 2.dp),
-            )
           }
 
           // ONLY the chat LazyColumn area gets weight(1f, fill = true). Collapsed when keyboard opens so big movie + full typing bar fit cleanly.
@@ -1737,7 +1782,7 @@ fun PlayerRoomScreen(
                     .padding(vertical = 6.dp),
                   verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                  // Row 1: Reactions + Hold-to-talk Mic + SyncPulseBadge
+                  // Row 1: Primary Reactions + glowing 👀 Look! Nudge + SyncPulseBadge
                   Row(
                     modifier = Modifier
                       .fillMaxWidth()
@@ -1748,42 +1793,35 @@ fun PlayerRoomScreen(
                   ) {
                     listOf("😂", "🔥", "❤️", "😱", "👏", "🍿").forEach { emoji ->
                       Surface(
-                        onClick = {
-                          onSendReaction(emoji)
-                          portraitExtrasTrayOpen = false
-                        },
+                        onClick = { onSendReaction(emoji) },
                         color = OledSurfaceElevated,
                         border = BorderStroke(0.8.dp, OledBorder),
                         shape = CircleShape,
                         modifier = Modifier.size(48.dp),
                       ) {
                         Box(contentAlignment = Alignment.Center) {
-                          Text(text = emoji, fontSize = 18.sp)
+                          Text(text = emoji, fontSize = 20.sp)
                         }
                       }
                     }
                     Surface(
-                      color = if (isRecordingVoice) CinemaCoral else OledSurfaceElevated,
-                      border = BorderStroke(0.8.dp, if (isRecordingVoice) CinemaCoral else SyncCyan.copy(alpha = 0.7f)),
+                      onClick = { if (sceneNudgeCooldownSec <= 0) onSendSceneNudge() },
+                      color = if (sceneNudgeCooldownSec > 0) OledSurfaceElevated else SyncCyan.copy(alpha = 0.22f),
+                      border = BorderStroke(
+                        width = if (sceneNudgeCooldownSec > 0) 0.8.dp else 1.4.dp,
+                        color = if (sceneNudgeCooldownSec > 0) OledBorder else SyncCyan,
+                      ),
                       shape = CircleShape,
                       modifier = Modifier
                         .size(48.dp)
-                        .pointerInput(Unit) {
-                          detectTapGestures(
-                            onPress = {
-                              onStartVoiceHold()
-                              val released = tryAwaitRelease()
-                              if (released) onStopVoiceSend() else onCancelVoice()
-                            },
-                          )
-                        }
-                        .testTag("hold_to_talk_mic_button"),
+                        .testTag("scene_nudge_button"),
                     ) {
                       Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                          Icons.Rounded.Mic,
-                          contentDescription = stringResource(R.string.cd_hold_to_talk),
-                          tint = if (isRecordingVoice) OledObsidian else SyncCyan,
+                        Text(
+                          text = if (sceneNudgeCooldownSec > 0) "${sceneNudgeCooldownSec}s" else "👀",
+                          fontSize = if (sceneNudgeCooldownSec > 0) 13.sp else 21.sp,
+                          fontWeight = FontWeight.Bold,
+                          color = if (sceneNudgeCooldownSec > 0) MaterialTheme.colorScheme.onSurfaceVariant else SyncCyan,
                         )
                       }
                     }
@@ -1849,21 +1887,9 @@ fun PlayerRoomScreen(
                     }
                   }
 
-                  // Live Side-by-Side Movie Star Rating Card
-                  LiveStarRatingCard(
-                    myRating = myStarRating,
-                    partnerRating = partnerStarRating,
-                    partnerName = partnerName,
-                    onSelectRating = onSubmitLiveRating,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                  )
-
-                  // Row 2: Compact Soundboard
-                  CinemaSoundboardStrip(
-                    isMuted = soundboardMuted,
-                    cooldownSec = soundboardCooldownSec,
-                    onPlaySound = onPlaySoundboard,
-                    onToggleMute = onToggleSoundboardMute,
+                  // Animated Face Emojis Pack (12 faces, 2 compact rows; animates ONLY while drawer is open!)
+                  AnimatedFaceEmojiGrid(
+                    onSelect = { emoji -> onSendReaction(emoji) },
                     modifier = Modifier.padding(horizontal = 8.dp),
                   )
 
@@ -1919,8 +1945,6 @@ fun PlayerRoomScreen(
 
             CinemaTypingBar(
               quickReplies = customQuickReplies,
-              hasAudioPermission = hasAudioPermission,
-              onRequestAudioPermission = onRequestAudioPermission,
               onSend = { text, sp ->
                 onSendChatReply(text, sp, portraitReplyingTo)
                 portraitReplyingTo = null
@@ -2057,6 +2081,18 @@ fun PlayerRoomScreen(
               onSelectFx = onTriggerCinemaFx,
               tint = SyncCyan,
             )
+          }
+          IconButton(
+            onClick = onTogglePlayMode,
+            modifier = Modifier.testTag("play_mode_toggle_button"),
+          ) {
+            Icon(
+              Icons.Rounded.Edit,
+              contentDescription = if (playModeEnabled) "Close Live Play Mode" else "Live Cinema Play Mode",
+              tint = if (playModeEnabled) ComposeColor(0xFFFF3B8E) else SyncCyan,
+            )
+          }
+          if (!session.isSolo) {
             IconButton(onClick = onShareInvite, modifier = Modifier.testTag("share_invite_button")) {
               Icon(
                 Icons.Rounded.Share,
@@ -2109,35 +2145,6 @@ fun PlayerRoomScreen(
               text = "Pointer ON • Tap video to highlight",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onPrimary,
-            )
-          }
-        }
-      }
-
-      if (isRecordingVoice && isAppInForeground) {
-        val pulse by rememberInfiniteTransition(label = "micPulse").animateFloat(
-          initialValue = 0.9f,
-          targetValue = 1.12f,
-          animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse),
-          label = "pulseScale",
-        )
-        Surface(
-          color = CinemaCoral.copy(alpha = 0.92f),
-          shape = RoundedCornerShape(999.dp),
-          modifier = Modifier
-            .align(Alignment.Center)
-            .graphicsLayer { scaleX = pulse; scaleY = pulse },
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Icon(Icons.Rounded.Mic, contentDescription = null, tint = OledObsidian)
-            Text(
-              text = "Recording ${recordingElapsedSec}s / 10s • Release to send",
-              style = MaterialTheme.typography.titleSmall,
-              color = OledObsidian,
             )
           }
         }
@@ -2224,7 +2231,7 @@ fun PlayerRoomScreen(
       }
 
       AnimatedVisibility(
-        visible = hudVisible,
+        visible = hudVisible && !playModeEnabled,
         enter = fadeIn(tween(180)),
         exit = fadeOut(tween(160)),
         modifier = Modifier.fillMaxSize(),
@@ -2313,6 +2320,40 @@ fun PlayerRoomScreen(
                   onSelectFx = onTriggerCinemaFx,
                   tint = SyncCyan,
                 )
+              }
+              Surface(
+                onClick = {
+                  lastInteractionMs = System.currentTimeMillis()
+                  onTogglePlayMode()
+                },
+                color = if (playModeEnabled) ComposeColor(0xFFFF3B8E).copy(alpha = 0.28f) else GlassPillSurface,
+                border = BorderStroke(
+                  1.dp,
+                  if (playModeEnabled) ComposeColor(0xFFFF3B8E) else SyncCyan.copy(alpha = 0.55f),
+                ),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                  .padding(horizontal = 2.dp)
+                  .heightIn(min = 48.dp)
+                  .testTag("play_mode_toggle_fullscreen"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    Icons.Rounded.Edit,
+                    contentDescription = if (playModeEnabled) "Close Live Play Mode" else "Live Cinema Play Mode",
+                    tint = if (playModeEnabled) ComposeColor(0xFFFF3B8E) else SyncCyan,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = "Play",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (playModeEnabled) ComposeColor(0xFFFF3B8E) else SyncCyan,
+                  )
+                }
               }
               if (session.mediaRef.isNotBlank()) {
                 VideoBrightnessPillButton(
@@ -2404,29 +2445,28 @@ fun PlayerRoomScreen(
 
             if (!session.isSolo && !cinemaFocusMode) {
               Surface(
-                color = if (isRecordingVoice) CinemaCoral else GlassPillSurface,
-                border = BorderStroke(1.5.dp, if (isRecordingVoice) CinemaCoral else SyncCyan),
+                onClick = {
+                  lastInteractionMs = System.currentTimeMillis()
+                  if (sceneNudgeCooldownSec <= 0) onSendSceneNudge()
+                },
+                color = if (sceneNudgeCooldownSec > 0) GlassPillSurface else SyncCyan.copy(alpha = 0.24f),
+                border = BorderStroke(
+                  width = 1.5.dp,
+                  color = if (sceneNudgeCooldownSec > 0) OledBorder else SyncCyan,
+                ),
                 shape = CircleShape,
                 modifier = Modifier
                   .align(Alignment.CenterEnd)
                   .padding(end = 18.dp)
                   .size(54.dp)
-                  .pointerInput(Unit) {
-                    detectTapGestures(
-                      onPress = {
-                        onStartVoiceHold()
-                        val released = tryAwaitRelease()
-                        if (released) onStopVoiceSend() else onCancelVoice()
-                      },
-                    )
-                  }
-                  .testTag("hold_to_talk_mic_button"),
+                  .testTag("scene_nudge_button_fullscreen"),
               ) {
                 Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    Icons.Rounded.Mic,
-                    contentDescription = stringResource(R.string.cd_hold_to_talk),
-                    tint = if (isRecordingVoice) OledObsidian else SyncCyan,
+                  Text(
+                    text = if (sceneNudgeCooldownSec > 0) "${sceneNudgeCooldownSec}s" else "👀",
+                    fontSize = if (sceneNudgeCooldownSec > 0) 14.sp else 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (sceneNudgeCooldownSec > 0) ComposeColor.White.copy(alpha = 0.65f) else SyncCyan,
                   )
                 }
               }
@@ -2564,8 +2604,6 @@ fun PlayerRoomScreen(
           )
           CinemaTypingBar(
             quickReplies = customQuickReplies,
-            hasAudioPermission = hasAudioPermission,
-            onRequestAudioPermission = onRequestAudioPermission,
             onSend = { text, sp ->
               onSendSpoilerChat(text, sp)
               showQuickTypeBar = false
@@ -2595,8 +2633,6 @@ fun PlayerRoomScreen(
           visible = showChatDrawer,
           messages = chatMessages,
           quickReplies = customQuickReplies,
-          hasAudioPermission = hasAudioPermission,
-          onRequestAudioPermission = onRequestAudioPermission,
           partnerName = partnerName,
           partnerIsTyping = partnerIsTyping,
           isAppInForeground = isAppInForeground,
@@ -2619,9 +2655,6 @@ fun PlayerRoomScreen(
           onOpenDoodlePad = { showDoodlePad = true },
           onQuickProChipTap = onQuickProChipTap,
           onSendSyncPulse = onSendSyncPulse,
-          myStarRating = myStarRating,
-          partnerStarRating = partnerStarRating,
-          onSubmitLiveRating = onSubmitLiveRating,
           onClose = onToggleChat,
           modifier = Modifier.align(Alignment.CenterEnd),
         )

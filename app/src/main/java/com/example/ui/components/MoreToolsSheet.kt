@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -30,7 +29,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Subtitles
@@ -65,7 +63,6 @@ fun MoreToolsSheet(
   canControlPlayback: Boolean,
   pointerModeEnabled: Boolean,
   cinemaFocusMode: Boolean,
-  muteVoiceNotes: Boolean,
   skipIntroSeconds: Int,
   nudgeCooldownSec: Int,
   clarityActiveLabel: String,
@@ -87,7 +84,6 @@ fun MoreToolsSheet(
   onCycleResizeMode: () -> Unit,
   onTogglePolicy: () -> Unit,
   onToggleFocusMode: () -> Unit,
-  onToggleMuteVoice: () -> Unit,
   onToggleLock: () -> Unit,
   onOpenRating: () -> Unit,
   onTogglePortraitTheater: () -> Unit,
@@ -170,13 +166,6 @@ fun MoreToolsSheet(
           subtitle = "Send a polite haptic tap",
           onClick = { if (nudgeCooldownSec <= 0) { onDismiss(); onSendNudge() } },
           tag = "tool_nudge",
-        )
-        ToolRow(
-          icon = if (muteVoiceNotes) Icons.Rounded.MicOff else Icons.AutoMirrored.Rounded.VolumeUp,
-          title = if (muteVoiceNotes) "Unmute Voice Notes" else "Mute Voice Notes",
-          subtitle = "Toggle incoming Push-to-Talk clips",
-          onClick = { onDismiss(); onToggleMuteVoice() },
-          tag = "tool_mute_voice",
         )
         ToolRow(
           icon = Icons.Rounded.Tune,

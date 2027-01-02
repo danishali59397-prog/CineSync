@@ -26,8 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -63,7 +61,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.cinema.CinemaSoundType
 import com.example.cinema.HighlightSpark
 import com.example.cinema.SmartMediaBrain
 import com.example.cinema.SyncComboDetector
@@ -132,71 +129,6 @@ fun SyncComboBurstOverlay(
         color = goldColor,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
       )
-    }
-  }
-}
-
-/**
- * 0 KB procedural Cinema Soundboard bar with 6 micro-sounds + 1-tap Mute toggle.
- */
-@Composable
-fun CinemaSoundboardStrip(
-  isMuted: Boolean,
-  cooldownSec: Int,
-  onPlaySound: (CinemaSoundType) -> Unit,
-  onToggleMute: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  Row(
-    modifier = modifier
-      .fillMaxWidth()
-      .horizontalScroll(rememberScrollState()),
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Surface(
-      onClick = onToggleMute,
-      color = if (isMuted) CinemaCoral.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-      border = BorderStroke(1.dp, if (isMuted) CinemaCoral else MaterialTheme.colorScheme.outlineVariant),
-      shape = CircleShape,
-      modifier = Modifier
-        .size(48.dp)
-        .testTag("soundboard_mute_button"),
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-          contentDescription = if (isMuted) "Unmute Soundboard" else "Mute Soundboard",
-          tint = if (isMuted) CinemaCoral else SyncCyan,
-          modifier = Modifier.size(18.dp),
-        )
-      }
-    }
-    CinemaSoundType.entries.forEach { sound ->
-      val enabled = !isMuted && cooldownSec <= 0
-      Surface(
-        onClick = { if (enabled) onPlaySound(sound) },
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (enabled) 1f else 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(999.dp),
-        modifier = Modifier
-          .heightIn(min = 48.dp)
-          .testTag("soundboard_${sound.name.lowercase()}"),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          Text(text = sound.emoji, fontSize = 14.sp)
-          Text(
-            text = if (cooldownSec > 0 && !isMuted) "${cooldownSec}s" else sound.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-          )
-        }
-      }
     }
   }
 }

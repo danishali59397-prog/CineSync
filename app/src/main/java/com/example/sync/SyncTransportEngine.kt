@@ -5,6 +5,7 @@ import com.example.model.ConnectionState
 import com.example.model.RelayDiagnostics
 import com.example.model.RoomSession
 import com.example.model.SyncEvent
+import com.example.model.SyncEventType
 import com.example.model.TransportMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -211,7 +212,15 @@ class SyncTransportEngine {
           recordEventLabel("tx ${event.type.name}")
           return@launch
         }
-        val qos = FlagshipSyncEngine.mqttQosFor(event.type)
+        val qos = when (event.type) {
+          SyncEventType.CANVAS_STROKE -> 0
+          SyncEventType.SCENE_NUDGE,
+          SyncEventType.CANVAS_STAMP,
+          SyncEventType.CANVAS_BUBBLE,
+          SyncEventType.CANVAS_CATCH,
+          -> 1
+          else -> FlagshipSyncEngine.mqttQosFor(event.type)
+        }
         val payload = encrypted.toByteArray(StandardCharsets.UTF_8)
         var sentCount = 0
         for (slot in relaySlots) {

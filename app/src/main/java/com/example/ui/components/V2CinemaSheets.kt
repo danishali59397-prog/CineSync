@@ -74,11 +74,9 @@ fun AudioEnhancerAndEyeCareSheet(
   selectedPreset: CinemaAudioPreset,
   eyeCareDimFraction: Float,
   skipIntroSeconds: Int,
-  muteVoiceNotes: Boolean,
   onSelectPreset: (CinemaAudioPreset) -> Unit,
   onEyeCareDimChange: (Float) -> Unit,
   onSkipIntroPresetChange: (Int) -> Unit,
-  onToggleMuteVoiceNotes: (Boolean) -> Unit,
   onDismiss: () -> Unit,
 ) {
   Surface(
@@ -181,28 +179,6 @@ fun AudioEnhancerAndEyeCareSheet(
             label = { Text("+${sec}s") },
           )
         }
-      }
-
-      Spacer(Modifier.height(12.dp))
-      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-      Spacer(Modifier.height(8.dp))
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text("Mute Incoming Voice Notes", style = MaterialTheme.typography.titleSmall)
-          Text(
-            "Keep movie volume untouched when partner uses PTT mic.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        Switch(
-          checked = muteVoiceNotes,
-          onCheckedChange = onToggleMuteVoiceNotes,
-          modifier = Modifier.testTag("mute_voice_notes_switch"),
-        )
       }
     }
   }

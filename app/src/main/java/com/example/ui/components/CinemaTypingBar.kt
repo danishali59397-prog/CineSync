@@ -96,8 +96,6 @@ private const val MAX_CHAT_DRAFT_LENGTH = 280
 @Composable
 fun CinemaTypingBar(
   quickReplies: List<String>,
-  hasAudioPermission: Boolean,
-  onRequestAudioPermission: () -> Unit,
   onSend: (text: String, isSpoiler: Boolean) -> Unit,
   onQuickReplyTap: (String) -> Unit,
   onTypingChanged: (Boolean) -> Unit = {},

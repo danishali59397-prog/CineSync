@@ -29,7 +29,6 @@ class CineSyncPrefs(private val context: Context) {
   private val keyGithubRepo = stringPreferencesKey("github_repo_override")
   private val keyRecentRooms = stringPreferencesKey("recent_rooms_v1")
   private val keyAutoPip = booleanPreferencesKey("auto_pip_enabled")
-  private val keyMuteVoiceNotes = booleanPreferencesKey("mute_voice_notes")
   private val keySkipIntroSec = intPreferencesKey("skip_intro_sec")
   private val keyEyeCareDim = floatPreferencesKey("eye_care_dim")
   private val keyAudioPreset = stringPreferencesKey("audio_preset")
@@ -45,7 +44,6 @@ class CineSyncPrefs(private val context: Context) {
   private val keyTurboLiteMode = stringPreferencesKey("turbo_lite_mode_v4")
   private val keyQuickReplies = stringPreferencesKey("custom_quick_replies_v4")
   private val keySlowNetAntiBuffer = booleanPreferencesKey("slow_net_anti_buffer_v5")
-  private val keySoundboardMuted = booleanPreferencesKey("soundboard_muted_v5")
   private val keyTurnServerUrl = stringPreferencesKey("turn_server_url_v5")
   private val keyTurnUsername = stringPreferencesKey("turn_username_v5")
   private val keyTurnCredential = stringPreferencesKey("turn_credential_v5")
@@ -65,10 +63,6 @@ class CineSyncPrefs(private val context: Context) {
 
   val autoPipEnabled: Flow<Boolean> = context.cineSyncDataStore.data.map { prefs ->
     prefs[keyAutoPip] ?: true
-  }
-
-  val muteVoiceNotes: Flow<Boolean> = context.cineSyncDataStore.data.map { prefs ->
-    prefs[keyMuteVoiceNotes] ?: false
   }
 
   val skipIntroSeconds: Flow<Int> = context.cineSyncDataStore.data.map { prefs ->
@@ -126,10 +120,6 @@ class CineSyncPrefs(private val context: Context) {
     prefs[keySlowNetAntiBuffer] ?: false
   }
 
-  val soundboardMuted: Flow<Boolean> = context.cineSyncDataStore.data.map { prefs ->
-    prefs[keySoundboardMuted] ?: false
-  }
-
   val turnServerUrl: Flow<String> = context.cineSyncDataStore.data.map { prefs ->
     prefs[keyTurnServerUrl].orEmpty()
   }
@@ -161,10 +151,6 @@ class CineSyncPrefs(private val context: Context) {
       prefs[keyGithubRepo] = repoOverride.trim()
       prefs[keyAutoPip] = autoPip
     }
-  }
-
-  suspend fun setMuteVoiceNotes(muted: Boolean) {
-    context.cineSyncDataStore.edit { it[keyMuteVoiceNotes] = muted }
   }
 
   suspend fun setSkipIntroSeconds(seconds: Int) {
@@ -215,10 +201,6 @@ class CineSyncPrefs(private val context: Context) {
 
   suspend fun setSlowNetAntiBuffer(enabled: Boolean) {
     context.cineSyncDataStore.edit { it[keySlowNetAntiBuffer] = enabled }
-  }
-
-  suspend fun setSoundboardMuted(muted: Boolean) {
-    context.cineSyncDataStore.edit { it[keySoundboardMuted] = muted }
   }
 
   suspend fun saveTurnConfig(url: String, username: String, credential: String) {

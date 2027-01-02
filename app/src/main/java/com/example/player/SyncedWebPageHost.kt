@@ -74,15 +74,51 @@ import com.example.flagship.DetectedStream
 import com.example.flagship.StreamSnifferFilter
 import com.example.flagship.WebCinemaLockController
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicReference
 
 class WebPageHandle {
   internal var webView: WebView? = null
   private var lastLoadedUrl: String = ""
+  private val cachedUrlRef = AtomicReference("")
+  private val cachedTitleRef = AtomicReference("")
+  private val cachedUserAgentRef = AtomicReference(MOBILE_CHROME_UA)
+
+  internal fun updateCachedUrl(url: String?) {
+    val clean = url?.trim().orEmpty()
+    if (clean.isNotEmpty()) {
+      cachedUrlRef.set(clean)
+      lastLoadedUrl = clean
+    }
+  }
+
+  internal fun updateCachedTitle(title: String?) {
+    val clean = title?.trim().orEmpty()
+    if (clean.isNotEmpty()) {
+      cachedTitleRef.set(clean)
+    }
+  }
+
+  internal fun updateCachedUserAgent(ua: String?) {
+    val clean = ua?.trim().orEmpty()
+    if (clean.isNotEmpty()) {
+      cachedUserAgentRef.set(clean)
+    }
+  }
+
+  /** Thread-safe cached URL readable from Chromium's background `shouldInterceptRequest` thread. */
+  fun cachedCurrentUrl(): String = cachedUrlRef.get().ifBlank { lastLoadedUrl }
+
+  /** Thread-safe cached page title readable from background threads. */
+  fun cachedCurrentTitle(): String = cachedTitleRef.get()
+
+  /** Thread-safe cached User-Agent readable from background threads. */
+  fun cachedUserAgent(): String = cachedUserAgentRef.get().ifBlank { MOBILE_CHROME_UA }
 
   fun loadUrlIfChanged(url: String) {
     val clean = url.trim()
     if (clean.isEmpty() || clean == lastLoadedUrl) return
     lastLoadedUrl = clean
+    cachedUrlRef.set(clean)
     webView?.loadUrl(clean)
   }
 
@@ -90,6 +126,7 @@ class WebPageHandle {
     val clean = url.trim()
     if (clean.isEmpty()) return
     lastLoadedUrl = clean
+    cachedUrlRef.set(clean)
     webView?.loadUrl(clean)
   }
 
@@ -109,8 +146,12 @@ class WebPageHandle {
 
   fun canGoBack(): Boolean = webView?.canGoBack() == true
   fun canGoForward(): Boolean = webView?.canGoForward() == true
-  fun currentUrl(): String = webView?.url.orEmpty().ifBlank { lastLoadedUrl }
-  fun currentTitle(): String = webView?.title.orEmpty()
+
+  /** Thread-safe: reads ONLY cached URL; never calls WebView.getUrl() off-main. */
+  fun currentUrl(): String = cachedCurrentUrl()
+
+  /** Thread-safe: reads ONLY cached title; never calls WebView.getTitle() off-main. */
+  fun currentTitle(): String = cachedCurrentTitle()
 
   fun setVideoLock(locked: Boolean) {
     webView?.post {
@@ -413,6 +454,7 @@ fun SyncedWebPageHost(
             builtInZoomControls = true
             displayZoomControls = false
             userAgentString = MOBILE_CHROME_UA
+            handle.updateCachedUserAgent(userAgentString)
           }
 
           webChromeClient = object : WebChromeClient() {
@@ -421,7 +463,9 @@ fun SyncedWebPageHost(
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
-              onUrlChanged(view?.url.orEmpty(), title.orEmpty())
+              handle.updateCachedTitle(title)
+              handle.updateCachedUrl(view?.url)
+              onUrlChanged(handle.cachedCurrentUrl(), title.orEmpty())
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -464,22 +508,31 @@ fun SyncedWebPageHost(
           webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
               detectedStream = null
+              handle.updateCachedUrl(pageUrl)
+              handle.updateCachedTitle(view?.title)
               if (enableCinemaVideoLock) {
                 lockController.onPageNavigated()
                 isVideoLocked = false
               }
-              if (!pageUrl.isNullOrBlank()) onUrlChanged(pageUrl, view?.title.orEmpty())
+              if (!pageUrl.isNullOrBlank()) onUrlChanged(pageUrl, handle.cachedCurrentTitle())
             }
 
             override fun onPageFinished(view: WebView?, pageUrl: String?) {
               progress = 100
-              if (!pageUrl.isNullOrBlank()) onUrlChanged(pageUrl, view?.title.orEmpty())
+              handle.updateCachedUrl(pageUrl)
+              handle.updateCachedTitle(view?.title)
+              if (!pageUrl.isNullOrBlank()) onUrlChanged(pageUrl, handle.cachedCurrentTitle())
               val bridgeScript = if (enableCinemaVideoLock) {
                 WEB_VIDEO_SYNC_BRIDGE_JS.replace("__CS_AUTO_LOCK__", "true")
               } else {
                 WEB_VIDEO_SYNC_BRIDGE_JS.replace("__CS_AUTO_LOCK__", "false")
               }
               view?.evaluateJavascript(bridgeScript, null)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, visitedUrl: String?, isReload: Boolean) {
+              super.doUpdateVisitedHistory(view, visitedUrl, isReload)
+              handle.updateCachedUrl(visitedUrl)
             }
 
             override fun shouldOverrideUrlLoading(
@@ -504,7 +557,10 @@ fun SyncedWebPageHost(
                 if (WebMovieAdBlocker.isDirectStreamUrl(reqUrl)) {
                   if (reqUrl != lastReportedStream) {
                     lastReportedStream = reqUrl
-                    val pageUrl = handle.currentUrl().ifBlank { url }
+                    // Thread-safe reads ONLY — never call any WebView method on ThreadPoolForeg
+                    val pageUrl = handle.cachedCurrentUrl().ifBlank { url }
+                    val pageTitle = handle.cachedCurrentTitle()
+                    val cachedUa = handle.cachedUserAgent()
                     val streamCookie = runCatching {
                       CookieManager.getInstance().getCookie(reqUrl).orEmpty()
                     }.getOrDefault("")
@@ -517,24 +573,24 @@ fun SyncedWebPageHost(
                       .joinToString("; ")
                     val rawHeaders = request?.requestHeaders.orEmpty().toMutableMap()
                     if (rawHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                      rawHeaders["User-Agent"] = MOBILE_CHROME_UA
+                      rawHeaders["User-Agent"] = cachedUa
                     }
                     val stream = StreamSnifferFilter.inspect(
                       rawUrl = reqUrl,
                       requestHeaders = rawHeaders,
                       pageUrl = pageUrl,
-                      pageTitle = handle.currentTitle(),
+                      pageTitle = pageTitle,
                       cookie = mergedCookie,
                     ) ?: DetectedStream(
                       url = reqUrl,
                       isHls = reqUrl.contains(".m3u8", ignoreCase = true),
                       referer = pageUrl,
-                      userAgent = MOBILE_CHROME_UA,
+                      userAgent = cachedUa,
                       cookie = mergedCookie,
-                      title = handle.currentTitle().ifBlank { "Web Stream" },
+                      title = pageTitle.ifBlank { "Web Stream" },
                       sourcePageUrl = pageUrl,
                     )
-                    post {
+                    view?.post {
                       detectedStream = stream
                       onDirectStreamDetected(stream.url)
                       onDirectStreamDetectedMeta(stream)

@@ -1,6 +1,5 @@
 package com.example
 
-import com.example.audio.VoiceNoteRules
 import com.example.data.SceneBookmark
 import com.example.data.WatchHistoryCodec
 import com.example.data.WatchHistoryEntry
@@ -56,32 +55,6 @@ class CineSyncV2UnitTest {
     assertEquals(60, engine.skipIntroSeconds)
     engine.setSkipIntroPreset(999)
     assertEquals(SeriesQueueEngine.DEFAULT_SKIP_INTRO_SECONDS, engine.skipIntroSeconds)
-  }
-
-  // 2. VoiceNoteSyncEngine payload size guard (<= 35KB) & audio ducking transitions
-  @Test
-  fun voiceNoteRules_enforcesPayloadCapAndSmoothDucking() {
-    assertFalse(VoiceNoteRules.isRawPayloadAllowed(0))
-    assertTrue(VoiceNoteRules.isRawPayloadAllowed(12 * 1024))
-    assertTrue(VoiceNoteRules.isRawPayloadAllowed(VoiceNoteRules.MAX_RAW_AUDIO_BYTES))
-    assertFalse(VoiceNoteRules.isRawPayloadAllowed(VoiceNoteRules.MAX_RAW_AUDIO_BYTES + 1))
-
-    assertTrue(VoiceNoteRules.isEncryptedPayloadAllowed(40_000))
-    assertFalse(VoiceNoteRules.isEncryptedPayloadAllowed(VoiceNoteRules.MAX_ENCRYPTED_CHARS + 1))
-
-    assertEquals(1.0f, VoiceNoteRules.targetVolumeFor(VoiceNoteRules.DuckState.NORMAL), 0.001f)
-    assertEquals(0.25f, VoiceNoteRules.targetVolumeFor(VoiceNoteRules.DuckState.DUCKING), 0.001f)
-    assertEquals(0.25f, VoiceNoteRules.targetVolumeFor(VoiceNoteRules.DuckState.DUCKED), 0.001f)
-    assertEquals(1.0f, VoiceNoteRules.targetVolumeFor(VoiceNoteRules.DuckState.RESTORING), 0.001f)
-
-    val downRamp = VoiceNoteRules.computeVolumeRamp(1.0f, 0.25f, steps = 5)
-    assertEquals(5, downRamp.size)
-    assertEquals(0.25f, downRamp.last(), 0.001f)
-    assertTrue(downRamp.first() < 1.0f)
-
-    val upRamp = VoiceNoteRules.computeVolumeRamp(0.25f, 1.0f, steps = 5)
-    assertEquals(1.0f, upRamp.last(), 0.001f)
-    assertTrue(upRamp.first() > 0.25f)
   }
 
   // 3. Deep-link URI & invite text single-code auto-extractor parser

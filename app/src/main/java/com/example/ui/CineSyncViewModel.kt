@@ -21,8 +21,6 @@ import com.example.audio.CinemaAudioFxController
 import com.example.audio.CinemaAudioPreset
 import com.example.audio.CinemaSubtitleStyle
 import com.example.audio.SubtitleColorChoice
-import com.example.audio.VoiceNoteRules
-import com.example.audio.VoiceNoteSyncEngine
 import com.example.CineSyncApplication
 import com.example.cinema.CinemaHaptics
 import com.example.cinema.CinemaSleepTimer
@@ -96,12 +94,20 @@ import com.example.ui.components.MAX_CONCURRENT_REACTIONS
 import com.example.ui.components.PointerRipple
 import com.example.ui.components.ScreenPointerMath
 import com.example.ui.components.UpdaterUiState
-import com.example.cinema.CinemaSoundType
-import com.example.cinema.CinemaSoundboardSynthesizer
+import com.example.cinema.CanvasBubble
+import com.example.cinema.CanvasStamp
+import com.example.cinema.CanvasStroke
+import com.example.cinema.CanvasWireCodec
 import com.example.cinema.HighlightSpark
 import com.example.cinema.HighlightSparksTracker
+import com.example.cinema.LiveCanvasRules
+import com.example.cinema.LiveCanvasState
+import com.example.cinema.NormalizedPoint
+import com.example.cinema.PlayBubbleCaption
+import com.example.cinema.PlayStampType
+import com.example.cinema.ReactionComboTracker
+import com.example.cinema.SceneNudgeGuard
 import com.example.cinema.SmartMediaBrain
-import com.example.cinema.SoundboardCooldownGuard
 import com.example.cinema.SyncComboDetector
 import com.example.model.HostStreamMode
 import com.example.model.StreamQualityPreset
@@ -154,14 +160,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   val localSenderId: String get() = selfSenderId
   private val presenceTracker = PartnerPresenceTracker(selfSenderId)
 
-  private val voiceEngine = VoiceNoteSyncEngine(
-    context = application,
-    scope = viewModelScope,
-    onApplyMovieVolume = { vol -> exoPlayer?.volume = vol },
-    onDuckStateChanged = { state -> _voiceDuckState.value = state },
-    onPlaybackFinished = { _incomingVoiceLabel.value = "" },
-  )
-
   val displayName: StateFlow<String> = prefs.displayName
     .stateIn(viewModelScope, SharingStarted.Eagerly, "Cinema Fan")
   val customBrokerUrl: StateFlow<String> = prefs.customBrokerUrl
@@ -170,8 +168,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     .stateIn(viewModelScope, SharingStarted.Eagerly, "")
   val autoPipEnabled: StateFlow<Boolean> = prefs.autoPipEnabled
     .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-  val muteVoiceNotes: StateFlow<Boolean> = prefs.muteVoiceNotes
-    .stateIn(viewModelScope, SharingStarted.Eagerly, false)
   val skipIntroSeconds: StateFlow<Int> = prefs.skipIntroSeconds
     .stateIn(viewModelScope, SharingStarted.Eagerly, SeriesQueueEngine.DEFAULT_SKIP_INTRO_SECONDS)
   val eyeCareDimFraction: StateFlow<Float> = prefs.eyeCareDimFraction
@@ -194,8 +190,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     .stateIn(viewModelScope, SharingStarted.Eagerly, QuickRepliesCodec.DEFAULTS)
   val slowNetAntiBuffer: StateFlow<Boolean> = prefs.slowNetAntiBuffer
     .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-  val soundboardMuted: StateFlow<Boolean> = prefs.soundboardMuted
-    .stateIn(viewModelScope, SharingStarted.Eagerly, false)
   val turnServerUrl: StateFlow<String> = prefs.turnServerUrl
     .stateIn(viewModelScope, SharingStarted.Eagerly, "")
   val turnUsername: StateFlow<String> = prefs.turnUsername
@@ -211,16 +205,24 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val smartSyncBrain = SmartSyncBrain()
   private val comboDetector = SyncComboDetector()
   private val sparksTracker = HighlightSparksTracker()
-  private val soundboardGuard = SoundboardCooldownGuard()
-  private val soundboardSynth = CinemaSoundboardSynthesizer()
+  private val reactionComboTracker = ReactionComboTracker()
+  private val sceneNudgeGuard = SceneNudgeGuard()
   private var networkSwitchMonitor: NetworkSwitchMonitor? = null
 
   private val _activeComboEvent = MutableStateFlow<SyncComboDetector.ComboEvent?>(null)
   val activeComboEvent: StateFlow<SyncComboDetector.ComboEvent?> = _activeComboEvent.asStateFlow()
   private val _highlightSparks = MutableStateFlow<List<HighlightSpark>>(emptyList())
   val highlightSparks: StateFlow<List<HighlightSpark>> = _highlightSparks.asStateFlow()
-  private val _soundboardCooldownSec = MutableStateFlow(0)
-  val soundboardCooldownSec: StateFlow<Int> = _soundboardCooldownSec.asStateFlow()
+  private val _sceneNudgePulseActive = MutableStateFlow(false)
+  val sceneNudgePulseActive: StateFlow<Boolean> = _sceneNudgePulseActive.asStateFlow()
+  private val _sceneNudgeCooldownSec = MutableStateFlow(0)
+  val sceneNudgeCooldownSec: StateFlow<Int> = _sceneNudgeCooldownSec.asStateFlow()
+  private val _sceneNudgeToast = MutableStateFlow<String?>(null)
+  val sceneNudgeToast: StateFlow<String?> = _sceneNudgeToast.asStateFlow()
+  private val _playModeEnabled = MutableStateFlow(false)
+  val playModeEnabled: StateFlow<Boolean> = _playModeEnabled.asStateFlow()
+  private val _liveCanvasState = MutableStateFlow(LiveCanvasState())
+  val liveCanvasState: StateFlow<LiveCanvasState> = _liveCanvasState.asStateFlow()
   private val _cooperativeHold = MutableStateFlow(CooperativeHoldState())
   val cooperativeHold: StateFlow<CooperativeHoldState> = _cooperativeHold.asStateFlow()
   private val _natBlocked = MutableStateFlow(false)
@@ -238,7 +240,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _hostStreamDescriptor = MutableStateFlow<LocalStreamDescriptor?>(null)
   private var syncPingJob: Job? = null
   private var comboClearJob: Job? = null
-  private var soundCooldownJob: Job? = null
+  private var sceneNudgePulseJob: Job? = null
+  private var sceneNudgeToastJob: Job? = null
+  private var sceneNudgeCooldownJob: Job? = null
   private var networkReconnectJob: Job? = null
   private var statusPillAutoClearJob: Job? = null
   private var ytStuckRecoverJob: Job? = null
@@ -348,15 +352,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _countdownNumber = MutableStateFlow<Int?>(null)
   val countdownNumber: StateFlow<Int?> = _countdownNumber.asStateFlow()
 
-  private val _isRecordingVoice = MutableStateFlow(false)
-  val isRecordingVoice: StateFlow<Boolean> = _isRecordingVoice.asStateFlow()
-  private val _recordingElapsedSec = MutableStateFlow(0)
-  val recordingElapsedSec: StateFlow<Int> = _recordingElapsedSec.asStateFlow()
-  private val _voiceDuckState = MutableStateFlow(VoiceNoteRules.DuckState.NORMAL)
-  val voiceDuckState: StateFlow<VoiceNoteRules.DuckState> = _voiceDuckState.asStateFlow()
-  private val _incomingVoiceLabel = MutableStateFlow("")
-  val incomingVoiceLabel: StateFlow<String> = _incomingVoiceLabel.asStateFlow()
-
   private val _chatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
   val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
   private val _latestToast = MutableStateFlow<ChatMessage?>(null)
@@ -383,7 +378,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _isAppInForegroundFlow = MutableStateFlow(true)
   val isAppInForegroundFlow: StateFlow<Boolean> = _isAppInForegroundFlow.asStateFlow()
 
-  // Strictly recycled pool of 8 reaction slots
+  // Strictly recycled pool of 18 reaction slots
   private val _reactions = MutableStateFlow(List(MAX_CONCURRENT_REACTIONS) { ReactionParticle() })
   val reactions: StateFlow<List<ReactionParticle>> = _reactions.asStateFlow()
   private var reactionCursor = 0
@@ -452,8 +447,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private val _syncPulseActive = MutableStateFlow(false)
   val syncPulseActive: StateFlow<Boolean> = _syncPulseActive.asStateFlow()
   private var syncPulseJob: Job? = null
-  private val _myLiveStarRating = MutableStateFlow(0)
-  val myLiveStarRating: StateFlow<Int> = _myLiveStarRating.asStateFlow()
 
   private val _activeCinemaFx = MutableStateFlow<ActiveCinemaFx?>(null)
   val activeCinemaFx: StateFlow<ActiveCinemaFx?> = _activeCinemaFx.asStateFlow()
@@ -551,7 +544,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private var bufferingHintJob: Job? = null
   private var countdownJob: Job? = null
   private var nextEpJob: Job? = null
-  private var recordTimerJob: Job? = null
   private var toastJob: Job? = null
   private var calibrationJob: Job? = null
   private var scheduledPlayJob: Job? = null
@@ -829,68 +821,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     showTransientStatusPill("Skipped intro (+${skipIntroSeconds.value}s)")
   }
 
-  fun setMuteVoiceNotes(muted: Boolean) {
-    viewModelScope.launch { prefs.setMuteVoiceNotes(muted) }
-    if (muted) voiceEngine.stopVoicePlayback()
-  }
-
-  // ---- Voice Push-to-Talk ----
-
-  fun startVoiceRecording() {
-    if (_activeSession.value?.isSolo != false) return
-    if (_isRecordingVoice.value) return
-    val started = voiceEngine.startRecording()
-    if (!started) {
-      showTransientStatusPill("Mic unavailable")
-      return
-    }
-    _isRecordingVoice.value = true
-    _recordingElapsedSec.value = 0
-    emitEvent(SyncEventType.PRESENCE, text = PartnerPresence.SPEAKING.name)
-    recordTimerJob?.cancel()
-    recordTimerJob = viewModelScope.launch {
-      var elapsed = 0
-      while (elapsed < 10 && isActive) {
-        delay(1000L)
-        elapsed++
-        _recordingElapsedSec.value = elapsed
-      }
-      if (_isRecordingVoice.value) {
-        stopVoiceRecordingAndSend()
-      }
-    }
-  }
-
-  fun stopVoiceRecordingAndSend() {
-    recordTimerJob?.cancel()
-    recordTimerJob = null
-    if (!_isRecordingVoice.value) return
-    _isRecordingVoice.value = false
-    emitEvent(SyncEventType.PRESENCE, text = PartnerPresence.WATCHING.name)
-    viewModelScope.launch {
-      val audioBytes = voiceEngine.stopRecordingAndReadBytes()
-      if (audioBytes == null) {
-        showTransientStatusPill("Voice clip too short or over 35KB")
-        return@launch
-      }
-      val base64Audio = PureBase64.encode(audioBytes)
-      if (!VoiceNoteRules.isEncryptedPayloadAllowed(base64Audio.length)) {
-        showTransientStatusPill("Voice clip exceeded 50KB limit")
-        return@launch
-      }
-      emitEvent(SyncEventType.VOICE_NOTE, text = base64Audio)
-      addSystemMessage("Sent encrypted voice note (${audioBytes.size / 1024}KB)")
-    }
-  }
-
-  fun cancelVoiceRecording() {
-    recordTimerJob?.cancel()
-    recordTimerJob = null
-    _isRecordingVoice.value = false
-    emitEvent(SyncEventType.PRESENCE, text = PartnerPresence.WATCHING.name)
-    voiceEngine.stopRecordingAndDiscard()
-  }
-
   // ---- Shared Scene Bookmarks ----
 
   fun addBookmarkAtCurrentScene(label: String) {
@@ -987,6 +917,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _isAppInForegroundFlow.value = inForeground
     if (!inForeground) {
       clearActiveCinemaFx()
+      clearLiveCanvas()
       cancelBackgroundSyncLoops()
     } else {
       val s = _activeSession.value
@@ -1411,30 +1342,192 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     applyLocalPlay(emitToPartner = false)
   }
 
-  fun playSoundboardSound(type: CinemaSoundType) {
+  fun sendSceneNudge() {
     val now = System.currentTimeMillis()
-    if (!soundboardGuard.canPlay(now, soundboardMuted.value)) return
-    soundboardGuard.markPlayed(now)
-    soundboardSynth.play(type, muted = false)
-    recordHighlightSpark()
-    startSoundboardCooldownTick()
+    if (!sceneNudgeGuard.canSend(now)) return
+    sceneNudgeGuard.markSent(now)
+    CinemaHaptics.pulseSceneNudge(getApplication(), hapticsEnabled.value)
+    triggerSceneNudgePulse()
+    startSceneNudgeCooldownTick()
     if (_activeSession.value?.isSolo == false) {
-      emitEvent(SyncEventType.SOUNDBOARD, text = type.name)
+      emitEvent(SyncEventType.SCENE_NUDGE, text = "LOOK")
+    }
+    showTransientStatusPill("👀 Sent look nudge!")
+  }
+
+  fun togglePlayMode() {
+    val next = !_playModeEnabled.value
+    _playModeEnabled.value = next
+    if (next) {
+      showTransientStatusPill("✏️ Play Mode ON")
     }
   }
 
-  fun toggleSoundboardMute() {
-    val next = !soundboardMuted.value
-    viewModelScope.launch { prefs.setSoundboardMuted(next) }
-    if (next) soundboardSynth.release()
+  fun setPlayModeEnabled(enabled: Boolean) {
+    _playModeEnabled.value = enabled
   }
 
-  private fun startSoundboardCooldownTick() {
-    soundCooldownJob?.cancel()
-    soundCooldownJob = viewModelScope.launch {
+  fun clearLiveCanvas() {
+    _playModeEnabled.value = false
+    if (_liveCanvasState.value.hasActiveItems) {
+      _liveCanvasState.value = LiveCanvasState()
+    }
+  }
+
+  fun onCanvasPlaybackStateChanged(isPlaying: Boolean) {
+    if (isPlaying && _liveCanvasState.value.strokes.isNotEmpty()) {
+      val now = System.currentTimeMillis()
+      _liveCanvasState.update { LiveCanvasRules.onPlaybackResumed(it, now) }
+    }
+  }
+
+  fun pruneExpiredCanvasItems(nowMs: Long) {
+    val current = _liveCanvasState.value
+    if (!current.hasActiveItems) return
+    val next = LiveCanvasRules.pruneExpired(current, nowMs, _isPlaying.value)
+    if (next !== current) {
+      _liveCanvasState.value = next
+    }
+  }
+
+  fun streamCanvasStroke(id: String, points: List<NormalizedPoint>, finished: Boolean) {
+    val session = _activeSession.value ?: return
+    if (points.isEmpty()) return
+    val now = System.currentTimeMillis()
+    val drawnPaused = !_isPlaying.value
+    val existing = _liveCanvasState.value.strokes.firstOrNull { it.id == id }
+    val stroke = CanvasStroke(
+      id = id,
+      senderId = selfSenderId,
+      isHostColor = session.isHost,
+      points = points,
+      createdAtMs = existing?.createdAtMs ?: now,
+      updatedAtMs = now,
+      finished = finished,
+      drawnWhilePaused = existing?.drawnWhilePaused ?: drawnPaused,
+      resumeFadeStartMs = 0L,
+    )
+    _liveCanvasState.update { LiveCanvasRules.upsertStroke(it, stroke) }
+    if (!session.isSolo) {
+      val payload = CanvasWireCodec.encodeStroke(
+        CanvasWireCodec.StrokePacket(
+          id = stroke.id,
+          isHostColor = stroke.isHostColor,
+          finished = stroke.finished,
+          drawnWhilePaused = stroke.drawnWhilePaused,
+          points = stroke.points,
+        ),
+      )
+      emitEvent(SyncEventType.CANVAS_STROKE, text = payload, sentAtMs = now)
+    }
+  }
+
+  fun placeCanvasStamp(nx: Float, ny: Float, type: PlayStampType) {
+    val session = _activeSession.value ?: return
+    val now = System.currentTimeMillis()
+    val id = "st_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+    val stamp = CanvasStamp(
+      id = id,
+      nx = nx.coerceIn(0f, 1f),
+      ny = ny.coerceIn(0f, 1f),
+      stampType = type,
+      senderId = selfSenderId,
+      isMine = true,
+      createdAtMs = now,
+      catchableUntilMs = now + LiveCanvasRules.CATCH_WINDOW_MS,
+    )
+    _liveCanvasState.update { LiveCanvasRules.addStamp(it, stamp) }
+    if (type == PlayStampType.TOMATO) {
+      CinemaHaptics.pulseTomatoSplat(getApplication(), hapticsEnabled.value)
+    }
+    if (!session.isSolo) {
+      val payload = CanvasWireCodec.encodeStamp(
+        CanvasWireCodec.StampPacket(
+          id = stamp.id,
+          nx = stamp.nx,
+          ny = stamp.ny,
+          stampType = type,
+        ),
+      )
+      emitEvent(SyncEventType.CANVAS_STAMP, text = payload, sentAtMs = now)
+    }
+  }
+
+  fun placeCanvasBubble(nx: Float, ny: Float, caption: PlayBubbleCaption) {
+    val session = _activeSession.value ?: return
+    val now = System.currentTimeMillis()
+    val id = "bb_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+    val bubble = CanvasBubble(
+      id = id,
+      nx = nx.coerceIn(0f, 1f),
+      ny = ny.coerceIn(0f, 1f),
+      caption = caption,
+      senderId = selfSenderId,
+      isMine = true,
+      createdAtMs = now,
+    )
+    _liveCanvasState.update { LiveCanvasRules.addBubble(it, bubble) }
+    if (!session.isSolo) {
+      val payload = CanvasWireCodec.encodeBubble(
+        CanvasWireCodec.BubblePacket(
+          id = bubble.id,
+          nx = bubble.nx,
+          ny = bubble.ny,
+          caption = caption,
+        ),
+      )
+      emitEvent(SyncEventType.CANVAS_BUBBLE, text = payload, sentAtMs = now)
+    }
+  }
+
+  fun catchCanvasStamp(stamp: CanvasStamp) {
+    val session = _activeSession.value ?: return
+    val now = System.currentTimeMillis()
+    val (updated, burst) = LiveCanvasRules.attemptCatch(
+      state = _liveCanvasState.value,
+      stampId = stamp.id,
+      nowMs = now,
+      requirePartnerOrigin = true,
+    )
+    if (burst == null) return
+    _liveCanvasState.value = updated
+    CinemaHaptics.pulseHeartCatch(getApplication(), hapticsEnabled.value)
+    if (!session.isSolo) {
+      val payload = CanvasWireCodec.encodeCatch(
+        CanvasWireCodec.CatchPacket(
+          stampId = stamp.id,
+          nx = stamp.nx,
+          ny = stamp.ny,
+        ),
+      )
+      emitEvent(SyncEventType.CANVAS_CATCH, text = payload, sentAtMs = now)
+    }
+  }
+
+  private fun triggerSceneNudgePulse() {
+    sceneNudgePulseJob?.cancel()
+    _sceneNudgePulseActive.value = true
+    sceneNudgePulseJob = viewModelScope.launch {
+      delay(SceneNudgeGuard.PULSE_DURATION_MS)
+      _sceneNudgePulseActive.value = false
+    }
+  }
+
+  private fun showSceneNudgeToast(message: String) {
+    sceneNudgeToastJob?.cancel()
+    _sceneNudgeToast.value = message
+    sceneNudgeToastJob = viewModelScope.launch {
+      delay(3_200L)
+      _sceneNudgeToast.value = null
+    }
+  }
+
+  private fun startSceneNudgeCooldownTick() {
+    sceneNudgeCooldownJob?.cancel()
+    sceneNudgeCooldownJob = viewModelScope.launch {
       while (isActive) {
-        val rem = soundboardGuard.remainingCooldownSec(System.currentTimeMillis())
-        _soundboardCooldownSec.value = rem
+        val rem = sceneNudgeGuard.remainingCooldownSec(System.currentTimeMillis())
+        _sceneNudgeCooldownSec.value = rem
         if (rem <= 0) break
         delay(350L)
       }
@@ -1909,6 +2002,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _youtubeErrorInfo.value = null
     _cooperativeHold.value = CooperativeHoldState()
     _activeComboEvent.value = null
+    clearLiveCanvas()
     comboDetector.reset()
     sparksTracker.clear()
     _highlightSparks.value = emptyList()
@@ -1968,7 +2062,11 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _activeCinemaFx.value = null
     cinemaFxCooldownGuard.reset()
     _fxCooldownUntilMs.value = 0L
-    _myLiveStarRating.value = 0
+    reactionComboTracker.reset()
+    sceneNudgeGuard.reset()
+    _sceneNudgePulseActive.value = false
+    _sceneNudgeCooldownSec.value = 0
+    _sceneNudgeToast.value = null
     _ytPositionMs.value = initialSeekMs
     _ytDurationMs.value = 0L
     lastHostPosMs = initialSeekMs
@@ -2028,7 +2126,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     bufferingHintJob?.cancel()
     countdownJob?.cancel()
     nextEpJob?.cancel()
-    recordTimerJob?.cancel()
     calibrationJob?.cancel()
     toastJob?.cancel()
     intermissionJob?.cancel()
@@ -2038,7 +2135,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     sleepTimerJob?.cancel()
     syncPingJob?.cancel()
     comboClearJob?.cancel()
-    soundCooldownJob?.cancel()
+    sceneNudgePulseJob?.cancel()
+    sceneNudgeToastJob?.cancel()
+    sceneNudgeCooldownJob?.cancel()
     networkReconnectJob?.cancel()
     statusPillAutoClearJob?.cancel()
     ytStuckRecoverJob?.cancel()
@@ -2054,7 +2153,12 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _activeCinemaFx.value = null
     cinemaFxCooldownGuard.reset()
     _fxCooldownUntilMs.value = 0L
-    _myLiveStarRating.value = 0
+    reactionComboTracker.reset()
+    sceneNudgeGuard.reset()
+    _sceneNudgePulseActive.value = false
+    _sceneNudgeCooldownSec.value = 0
+    _sceneNudgeToast.value = null
+    clearLiveCanvas()
     pingSendTimes.clear()
     syncPingSentTimes.clear()
     networkSwitchMonitor?.stop()
@@ -2097,10 +2201,8 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     goPlayJob = null
     postGoVerifyJob?.cancel()
     postGoVerifyJob = null
-    soundboardSynth.release()
     restoreClarityRewindSettingsIfNeeded()
     exoPlayer?.volume = 1.0f
-    voiceEngine.releaseAll()
     audioFx.release()
     transport.stop()
     PlaybackSyncService.stop(getApplication())
@@ -2130,7 +2232,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _cinemaFocusMode.value = false
     _sharedQueue.value = emptyList()
     changeVideoGuard.reset()
-    _isRecordingVoice.value = false
     _pointerModeEnabled.value = false
     _pointerRipples.value = emptyList()
     _intermissionState.value = IntermissionState()
@@ -2145,7 +2246,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     _countdownNumber.value = null
     _nextEpisodeCountdown.value = null
     _partnerStatusPill.value = ""
-    _incomingVoiceLabel.value = ""
     _chatMessages.value = emptyList()
     _natBlocked.value = false
     _youtubeErrorInfo.value = null
@@ -2618,18 +2718,6 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  fun submitLiveStarRating(stars: Int) {
-    val safeStars = stars.coerceIn(1, 5)
-    _myLiveStarRating.value = safeStars
-    val title = _activeSession.value?.mediaTitle.orEmpty()
-    emitEvent(
-      SyncEventType.RATING_SHARE,
-      text = ProChatWireCodec.encodeMovieRating(safeStars, title),
-      note = "live",
-    )
-    showTransientStatusPill("Rated ${"⭐".repeat(safeStars)}")
-  }
-
   fun handleQuickProChip(chip: ProQuickChip) {
     when (chip.actionId) {
       "REWIND_10" -> {
@@ -2658,14 +2746,20 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
   private fun newEventId(): String = UUID.randomUUID().toString().take(12)
 
   fun sendReaction(emoji: String) {
+    val now = System.currentTimeMillis()
+    val comboStreak = reactionComboTracker.registerTap(emoji, now)
     _sessionReactionsCount.update { it + 1 }
-    spawnReaction(emoji)
+    spawnReactionBurst(emoji, comboStreak)
     recordHighlightSpark()
-    comboDetector.onReaction(emoji, isMine = true, nowMs = System.currentTimeMillis())?.let {
+    comboDetector.onReaction(emoji, isMine = true, nowMs = now)?.let {
       triggerComboCelebration(it)
     }
     CinemaHaptics.pulseSoft(getApplication(), hapticsEnabled.value)
-    emitEvent(SyncEventType.REACTION, text = emoji)
+    emitEvent(
+      SyncEventType.REACTION,
+      text = emoji,
+      note = ReactionComboTracker.encodeComboNote(comboStreak),
+    )
   }
 
   fun runClockCalibrationBurst() {
@@ -4293,8 +4387,9 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
       }
       SyncEventType.REACTION -> {
         if (event.text.isNotBlank()) {
+          val comboStreak = ReactionComboTracker.decodeComboNote(event.note)
           _sessionReactionsCount.update { it + 1 }
-          spawnReaction(event.text)
+          spawnReactionBurst(event.text, comboStreak)
           recordHighlightSpark()
           comboDetector.onReaction(event.text, isMine = false, nowMs = now)?.let {
             triggerComboCelebration(it)
@@ -4303,14 +4398,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         }
       }
       SyncEventType.VOICE_NOTE -> {
-        if (muteVoiceNotes.value) return
-        if (!VoiceNoteRules.isEncryptedPayloadAllowed(event.text.length)) return
-        val audioBytes = PureBase64.decode(event.text) ?: return
-        if (VoiceNoteRules.isRawPayloadAllowed(audioBytes.size)) {
-          _incomingVoiceLabel.value = "${event.senderName} speaking…"
-          voiceEngine.playDecryptedVoiceNote(audioBytes)
-          addSystemMessage("Voice note from ${event.senderName}")
-        }
+        // Removed in lightweight build; ignore legacy packets gracefully.
       }
       SyncEventType.POINTER -> {
         val coords = ScreenPointerMath.decodeCoords(event.text) ?: return
@@ -4357,11 +4445,7 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         showNudgeBanner("${event.senderName} nudged you 👋")
       }
       SyncEventType.RATING_SHARE -> {
-        if (event.note == "live") {
-          val liveDecoded = ProChatWireCodec.decodeMovieRating(event.text) ?: return
-          _partnerRating.value = liveDecoded.first
-          showTransientStatusPill("${event.senderName} rated ${"⭐".repeat(liveDecoded.first)}")
-        } else {
+        if (event.note != "live") {
           val decoded = WatchMemoryScrapbook.decodeRatingSync(event.text) ?: return
           _partnerRating.value = decoded.first
           _partnerMood.value = decoded.second
@@ -4724,11 +4808,75 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
         _cooperativeHold.value = CooperativeHoldState()
       }
       SyncEventType.SOUNDBOARD -> {
-        val type = CinemaSoundType.entries.firstOrNull { it.name == event.text } ?: return
-        if (!soundboardMuted.value) {
-          soundboardSynth.play(type, muted = false)
-          recordHighlightSpark()
-          showTransientStatusPill("${event.senderName} ${type.emoji}")
+        // Removed in lightweight build; ignore legacy packets gracefully.
+      }
+      SyncEventType.SCENE_NUDGE -> {
+        CinemaHaptics.pulseSceneNudge(getApplication(), hapticsEnabled.value)
+        triggerSceneNudgePulse()
+        val sender = event.senderName.ifBlank { "Partner" }
+        showSceneNudgeToast("👀 $sender says: Look at this scene!")
+      }
+      SyncEventType.CANVAS_STROKE -> {
+        val pkt = CanvasWireCodec.decodeStroke(event.text) ?: return
+        val now = System.currentTimeMillis()
+        val existing = _liveCanvasState.value.strokes.firstOrNull { it.id == pkt.id }
+        val stroke = CanvasStroke(
+          id = pkt.id,
+          senderId = event.senderId,
+          isHostColor = pkt.isHostColor,
+          points = pkt.points,
+          createdAtMs = existing?.createdAtMs ?: now,
+          updatedAtMs = now,
+          finished = pkt.finished,
+          drawnWhilePaused = pkt.drawnWhilePaused,
+          resumeFadeStartMs = 0L,
+        )
+        _liveCanvasState.update { LiveCanvasRules.upsertStroke(it, stroke) }
+      }
+      SyncEventType.CANVAS_STAMP -> {
+        val pkt = CanvasWireCodec.decodeStamp(event.text) ?: return
+        val now = System.currentTimeMillis()
+        val stamp = CanvasStamp(
+          id = pkt.id,
+          nx = pkt.nx,
+          ny = pkt.ny,
+          stampType = pkt.stampType,
+          senderId = event.senderId,
+          isMine = false,
+          createdAtMs = now,
+          catchableUntilMs = now + LiveCanvasRules.CATCH_WINDOW_MS,
+        )
+        _liveCanvasState.update { LiveCanvasRules.addStamp(it, stamp) }
+        if (pkt.stampType == PlayStampType.TOMATO) {
+          CinemaHaptics.pulseTomatoSplat(getApplication(), hapticsEnabled.value)
+        }
+      }
+      SyncEventType.CANVAS_BUBBLE -> {
+        val pkt = CanvasWireCodec.decodeBubble(event.text) ?: return
+        val now = System.currentTimeMillis()
+        val bubble = CanvasBubble(
+          id = pkt.id,
+          nx = pkt.nx,
+          ny = pkt.ny,
+          caption = pkt.caption,
+          senderId = event.senderId,
+          isMine = false,
+          createdAtMs = now,
+        )
+        _liveCanvasState.update { LiveCanvasRules.addBubble(it, bubble) }
+      }
+      SyncEventType.CANVAS_CATCH -> {
+        val pkt = CanvasWireCodec.decodeCatch(event.text) ?: return
+        val now = System.currentTimeMillis()
+        val (updated, burst) = LiveCanvasRules.attemptCatch(
+          state = _liveCanvasState.value,
+          stampId = pkt.stampId,
+          nowMs = now,
+          requirePartnerOrigin = false,
+        )
+        if (burst != null) {
+          _liveCanvasState.value = updated
+          CinemaHaptics.pulseHeartCatch(getApplication(), hapticsEnabled.value)
         }
       }
     }
@@ -4767,23 +4915,32 @@ class CineSyncViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  private fun spawnReaction(emoji: String) {
-    val maxSlots = LowRamPerformanceGuard.maxReactions(_turboLiteEnabled.value).coerceAtMost(MAX_CONCURRENT_REACTIONS)
-    val slot = reactionCursor % maxSlots
-    reactionCursor++
-    val lane = ((slot * 0.14f) + 0.08f).coerceIn(0.05f, 0.92f)
-    val particle = ReactionParticle(
-      id = reactionSeq++,
-      emoji = emoji,
-      laneFraction = lane,
-      spawnedAtMs = System.currentTimeMillis(),
-      active = true,
-    )
+  private fun spawnReactionBurst(emoji: String, comboStreak: Int) {
+    val maxSlots = MAX_CONCURRENT_REACTIONS
+    val count = ReactionComboTracker.burstParticleCount(comboStreak)
+    val now = System.currentTimeMillis()
+    val isCombo = comboStreak >= 2
+    val sizePresets = floatArrayOf(54f, 58f, 62f, 64f, 56f, 60f)
+
     _reactions.update { current ->
       current.toMutableList().also { list ->
-        list[slot] = particle
-        for (i in maxSlots until list.size) {
-          if (list[i].active) list[i] = ReactionParticle()
+        val centerOffset = (count - 1) / 2f
+        for (i in 0 until count) {
+          val slot = reactionCursor % maxSlots
+          reactionCursor++
+          val baseLane = ((slot * 0.11f) + 0.08f) % 0.86f
+          val fanStep = if (count > 1) (i - centerOffset) * 38f else 0f
+          val sizeSp = sizePresets[(slot + i) % sizePresets.size]
+          list[slot] = ReactionParticle(
+            id = reactionSeq++,
+            emoji = emoji,
+            laneFraction = baseLane.coerceIn(0.05f, 0.90f),
+            spawnedAtMs = now,
+            active = true,
+            fontSizeSp = sizeSp,
+            fanDriftPx = fanStep,
+            comboCount = if (isCombo && i == 0) comboStreak else 1,
+          )
         }
       }
     }
